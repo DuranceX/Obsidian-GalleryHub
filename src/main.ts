@@ -8,6 +8,7 @@ import {
   WorkspaceLeaf,
 } from "obsidian";
 import { GalleryStore, ASSETS_DIR, DB_PATH, setDataRoot } from "./store";
+import { ScriptRegistry, ScriptRunner } from "./scripts";
 import { Importer } from "./importer";
 import { ThumbCache } from "./thumbs";
 import { GalleryView, VIEW_TYPE_GALLERY } from "./view";
@@ -24,6 +25,8 @@ export default class GalleryHubPlugin extends Plugin {
   importer!: Importer;
   assetIndex!: AssetIndex;
   thumbs!: ThumbCache;
+  scriptRegistry!: ScriptRegistry;
+  scriptRunner!: ScriptRunner;
   settings: GalleryHubSettings = { ...DEFAULT_SETTINGS };
 
   async onload(): Promise<void> {
@@ -40,6 +43,8 @@ export default class GalleryHubPlugin extends Plugin {
     );
     this.thumbs = new ThumbCache(this.app);
     this.importer.thumbs = this.thumbs;
+    this.scriptRegistry = new ScriptRegistry(this.app);
+    this.scriptRunner = new ScriptRunner(this.app, this.scriptRegistry);
 
     this.registerView(
       VIEW_TYPE_GALLERY,
@@ -50,7 +55,8 @@ export default class GalleryHubPlugin extends Plugin {
           this.importer,
           () => this.themeClass(),
           () => this.settings,
-          this.thumbs
+          this.thumbs,
+          { registry: this.scriptRegistry, runner: this.scriptRunner }
         );
         view.onSettingsChanged = () => void this.saveSettings();
         return view;
@@ -93,12 +99,23 @@ export default class GalleryHubPlugin extends Plugin {
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
         this.assetIndex.handleVaultRename(file, oldPath);
+        this.scriptRegistry.handleVaultChange(oldPath);
+        this.scriptRegistry.handleVaultChange(file.path);
       })
+    );
+
+    // scripts 目录下的脚本增删改:让脚本卡片重读声明
+    this.registerEvent(
+      this.app.vault.on("create", (file) => this.scriptRegistry.handleVaultChange(file.path))
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (file) => this.scriptRegistry.handleVaultChange(file.path))
     );
 
     // 外部修改检测(OneDrive 同步等)
     this.registerEvent(
       this.app.vault.on("modify", (file) => {
+        this.scriptRegistry.handleVaultChange(file.path);
         if (file.path === DB_PATH && !this.store.isSelfWriting()) {
           new Notice(t("dbExternallyModified"));
           void this.store.load();
@@ -116,6 +133,7 @@ export default class GalleryHubPlugin extends Plugin {
 
   onunload(): void {
     this.assetIndex.stop();
+    this.scriptRunner.stopAll();
     // 清除注入到 body 的强调色变量,避免禁用后残留
     document.body.style.removeProperty("--ghub-accent-user");
     document.body.style.removeProperty("--ghub-accent-hover-user");

@@ -1,4 +1,4 @@
-import { App, Menu, setIcon } from "obsidian";
+import { App, Menu, Notice, setIcon } from "obsidian";
 import { GalleryStore } from "./store";
 import { GalleryItem, LayoutPos, BoardElement, ELEMENT_COLORS } from "./types";
 import { t } from "./i18n";
@@ -6,10 +6,18 @@ import { DetailModal } from "./detail";
 import { Importer } from "./importer";
 import { ThumbCache } from "./thumbs";
 import { targetIcon, openItem, canOpen, revealOrigin, canRevealOrigin } from "./resource";
+import {
+  ScriptServices,
+  chooseScript,
+  copyRunLog,
+  mountScriptCard,
+  runKey,
+} from "./script-card";
 
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 8;
 const DEFAULT_CARD_W = 320;
+const DEFAULT_SCRIPT_W = 360;
 
 /**
  * 无限画布:单个 transform 容器承载所有卡片。
@@ -25,6 +33,9 @@ export class CanvasBoard {
   private importer: Importer;
   private onDeleteFiles: (items: GalleryItem[]) => void;
   private thumbs: ThumbCache | null;
+  private scripts: ScriptServices | null;
+  /** 脚本卡片的订阅清理(每次重渲染前执行) */
+  private scriptCleanups: Array<() => void> = [];
 
   private hostEl: HTMLElement;
   private worldEl!: HTMLElement;
@@ -50,7 +61,8 @@ export class CanvasBoard {
     getTheme: () => string,
     importer: Importer,
     onDeleteFiles: (items: GalleryItem[]) => void,
-    thumbs?: ThumbCache
+    thumbs?: ThumbCache,
+    scripts?: ScriptServices
   ) {
     this.app = app;
     this.store = store;
@@ -60,10 +72,12 @@ export class CanvasBoard {
     this.importer = importer;
     this.onDeleteFiles = onDeleteFiles;
     this.thumbs = thumbs ?? null;
+    this.scripts = scripts ?? null;
     this.build();
   }
 
   destroy(): void {
+    this.disposeScriptCards();
     for (const fn of this.detachFns) fn();
     this.detachFns = [];
     this.hostEl.empty();
@@ -80,6 +94,10 @@ export class CanvasBoard {
     this.renderAll();
     this.fitAll(false);
     this.buildToolbar();
+    // 脚本文件被修改/重命名后,刷新卡片上的表单
+    if (this.scripts) {
+      this.detachFns.push(this.scripts.registry.onChange(() => this.renderAll()));
+    }
 
     // ---- 系统文件拖入:直接落画布(同时入库) ----
     host.addEventListener("dragover", (e) => {
@@ -335,6 +353,14 @@ export class CanvasBoard {
       menu.addItem((mi) =>
         mi.setTitle(t("addFrame")).setIcon("square").onClick(() => this.addFrame(wx, wy))
       );
+      if (this.scripts) {
+        menu.addItem((mi) =>
+          mi
+            .setTitle(t("addScript"))
+            .setIcon("terminal")
+            .onClick(() => this.addScript(wx, wy))
+        );
+      }
       menu.addSeparator();
       menu.addItem((mi) =>
         mi.setTitle(t("fitAll")).setIcon("maximize").onClick(() => this.fitAll())
@@ -370,6 +396,12 @@ export class CanvasBoard {
       const c = this.centerWorld();
       this.addFrame(c.x - 240, c.y - 160);
     });
+    if (this.scripts) {
+      tool("terminal", t("addScriptCenter"), () => {
+        const c = this.centerWorld();
+        this.addScript(c.x - DEFAULT_SCRIPT_W / 2, c.y - 120);
+      });
+    }
     bar.createDiv({ cls: "ghub-cbar-sep" });
     tool("maximize", t("fitAll"), () => this.fitAll());
     tool("search", t("resetZoom"), () => {
@@ -401,6 +433,46 @@ export class CanvasBoard {
     });
   }
 
+  private addScript(x: number, y: number): void {
+    if (!this.scripts) return;
+    void chooseScript(this.app, this.scripts.registry, (path) => {
+      this.store.addBoardElement(this.boardId, {
+        kind: "script",
+        x,
+        y,
+        w: DEFAULT_SCRIPT_W,
+        h: 0,
+        text: "",
+        script: path,
+        values: {},
+      });
+    });
+  }
+
+  /** 让脚本卡片换一个脚本(运行中不允许),旧输入值清空 */
+  private changeScript(el: BoardElement): void {
+    if (!this.scripts) return;
+    const key = runKey(this.boardId, el.id);
+    if (this.scripts.runner.isRunning(key)) {
+      new Notice(t("scriptStillRunning"));
+      return;
+    }
+    void chooseScript(this.app, this.scripts.registry, (path) => {
+      this.scripts?.runner.reset(key);
+      this.store.updateBoardElement(this.boardId, el.id, { script: path, values: {} });
+    });
+  }
+
+  /** 删除脚本卡片前停止其运行中的进程 */
+  private stopScriptOf(elId: string): void {
+    this.scripts?.runner.stop(runKey(this.boardId, elId));
+  }
+
+  private disposeScriptCards(): void {
+    for (const fn of this.scriptCleanups) fn();
+    this.scriptCleanups = [];
+  }
+
   private focusElementEditor(elId: string): void {
     const node = this.worldEl.querySelector<HTMLElement>(
       `.ghub-cel[data-id="${elId}"]`
@@ -421,6 +493,7 @@ export class CanvasBoard {
       !!t &&
       (t.instanceOf(HTMLInputElement) ||
         t.instanceOf(HTMLTextAreaElement) ||
+        t.instanceOf(HTMLSelectElement) ||
         t.isContentEditable)
     );
   }
@@ -451,8 +524,10 @@ export class CanvasBoard {
   private deleteSelection(): void {
     for (const id of this.selectedIds)
       this.store.setLayout(id, this.boardId, null, true);
-    for (const id of this.selectedElIds)
+    for (const id of this.selectedElIds) {
+      this.stopScriptOf(id);
       this.store.deleteBoardElement(this.boardId, id);
+    }
     this.selectedIds.clear();
     this.selectedElIds.clear();
     this.renderAll();
@@ -488,7 +563,12 @@ export class CanvasBoard {
     for (const el of this.store.boardElements(this.boardId)) {
       const dom = this.elEls.get(el.id);
       const ew = el.w || dom?.offsetWidth || 100;
-      const eh = el.kind === "frame" ? el.h : (dom?.offsetHeight ?? 40);
+      const eh =
+        el.kind === "frame"
+          ? el.h
+          : el.kind === "script"
+            ? el.h || dom?.offsetHeight || 200
+            : (dom?.offsetHeight ?? 40);
       const hit = el.x < wx1 && el.x + ew > wx0 && el.y < wy1 && el.y + eh > wy0;
       if (hit) this.selectedElIds.add(el.id);
     }
@@ -510,6 +590,7 @@ export class CanvasBoard {
   }
 
   private renderAll(): void {
+    this.disposeScriptCards();
     this.worldEl.empty();
     this.cardEls.clear();
     this.elEls.clear();
@@ -523,6 +604,10 @@ export class CanvasBoard {
       (a, b) => (a.layouts[this.boardId]?.z ?? 0) - (b.layouts[this.boardId]?.z ?? 0)
     );
     for (const it of items) this.renderCard(it);
+    // 脚本卡片在资产卡片之上、文字之下
+    for (const el of this.store.boardElements(this.boardId)) {
+      if (el.kind === "script") this.renderElement(el);
+    }
     // 文字元素置顶
     for (const el of this.store.boardElements(this.boardId)) {
       if (el.kind === "text") this.renderElement(el);
@@ -548,58 +633,79 @@ export class CanvasBoard {
     node.style.left = `${el.x}px`;
     node.style.top = `${el.y}px`;
     node.style.width = `${el.w}px`;
-    if (el.kind === "frame") node.style.height = `${el.h}px`;
+    if (el.kind === "frame" || (el.kind === "script" && el.h))
+      node.style.height = `${el.h}px`;
+    if (el.kind === "script") node.toggleClass("has-fixed-h", !!el.h);
     if (el.kind === "text" && el.fontSize)
       node.style.setProperty("--cel-fs", `${el.fontSize}px`);
     if (el.kind === "text" && el.bold) node.addClass("is-bold");
     this.applyElementColor(node, el);
 
-    // 可编辑文本(text:正文;frame:左上角标题)
-    // 默认不可编辑(保证单击可拖动),双击进入编辑
-    const textEl = node.createDiv({
-      cls: "ghub-cel-text",
-      attr: { contenteditable: "false", spellcheck: "false" },
-    });
-    textEl.setText(el.text);
-    if (el.kind === "text" && !el.text) {
-      textEl.dataset.placeholder = t("textPlaceholder");
+    let startEdit = (): void => {};
+    if (el.kind === "script") {
+      // 脚本卡片:头部/表单/输出由 script-card 渲染,不支持内联文字编辑
+      if (this.scripts) {
+        this.scriptCleanups.push(
+          mountScriptCard(node, {
+            app: this.app,
+            services: this.scripts,
+            boardId: this.boardId,
+            el,
+            saveValues: (values) => {
+              el.values = values;
+              this.store.updateBoardElement(this.boardId, el.id, { values }, true);
+            },
+          })
+        );
+      }
+    } else {
+      // 可编辑文本(text:正文;frame:左上角标题)
+      // 默认不可编辑(保证单击可拖动),双击进入编辑
+      const textEl = node.createDiv({
+        cls: "ghub-cel-text",
+        attr: { contenteditable: "false", spellcheck: "false" },
+      });
+      textEl.setText(el.text);
+      if (el.kind === "text" && !el.text) {
+        textEl.dataset.placeholder = t("textPlaceholder");
+      }
+      startEdit = () => {
+        textEl.setAttribute("contenteditable", "true");
+        node.addClass("is-editing");
+        textEl.focus();
+        // 光标移到末尾
+        const range = document.createRange();
+        range.selectNodeContents(textEl);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      };
+      textEl.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        startEdit();
+      });
+      node.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        startEdit();
+      });
+      textEl.addEventListener("blur", () => {
+        textEl.setAttribute("contenteditable", "false");
+        node.removeClass("is-editing");
+        const v = textEl.textContent ?? "";
+        if (v !== el.text)
+          this.store.updateBoardElement(this.boardId, el.id, { text: v }, true);
+        el.text = v;
+      });
+      textEl.addEventListener("keydown", (e) => {
+        e.stopPropagation(); // 空格等按键不触发画布平移
+        if (e.key === "Escape") textEl.blur();
+      });
+      // 编辑中阻止拖拽;非编辑状态让事件冒泡给 node 以支持拖动
+      textEl.addEventListener("pointerdown", (e) => {
+        if (textEl.getAttribute("contenteditable") === "true") e.stopPropagation();
+      });
     }
-    const startEdit = () => {
-      textEl.setAttribute("contenteditable", "true");
-      node.addClass("is-editing");
-      textEl.focus();
-      // 光标移到末尾
-      const range = document.createRange();
-      range.selectNodeContents(textEl);
-      range.collapse(false);
-      const sel = window.getSelection();
-      sel?.removeAllRanges();
-      sel?.addRange(range);
-    };
-    textEl.addEventListener("dblclick", (e) => {
-      e.stopPropagation();
-      startEdit();
-    });
-    node.addEventListener("dblclick", (e) => {
-      e.stopPropagation();
-      startEdit();
-    });
-    textEl.addEventListener("blur", () => {
-      textEl.setAttribute("contenteditable", "false");
-      node.removeClass("is-editing");
-      const v = textEl.textContent ?? "";
-      if (v !== el.text)
-        this.store.updateBoardElement(this.boardId, el.id, { text: v }, true);
-      el.text = v;
-    });
-    textEl.addEventListener("keydown", (e) => {
-      e.stopPropagation(); // 空格等按键不触发画布平移
-      if (e.key === "Escape") textEl.blur();
-    });
-    // 编辑中阻止拖拽;非编辑状态让事件冒泡给 node 以支持拖动
-    textEl.addEventListener("pointerdown", (e) => {
-      if (textEl.getAttribute("contenteditable") === "true") e.stopPropagation();
-    });
 
     // 拖拽移动(编辑中除外;选中集内则群体移动,含卡片)
     let dragging = false;
@@ -611,6 +717,13 @@ export class CanvasBoard {
       if (e.button !== 0) return;
       if (node.hasClass("is-editing")) return;
       if ((e.target as HTMLElement).closest(".ghub-cel-resize")) return;
+      // 脚本卡片里的表单控件/输出区:交给控件自身(输入、选择文字)
+      if (
+        (e.target as HTMLElement).closest(
+          "input, textarea, select, button, label, .ghub-script-log"
+        )
+      )
+        return;
       // 点击未选中元素:清除框选(Ctrl 加选)
       if (!this.selectedElIds.has(el.id)) {
         if (e.ctrlKey || e.metaKey) {
@@ -708,7 +821,7 @@ export class CanvasBoard {
       sx = e.clientX;
       sy = e.clientY;
       rw = el.w;
-      rh = el.h;
+      rh = el.h || node.offsetHeight;
       node.setPointerCapture(e.pointerId);
       e.stopPropagation();
       e.preventDefault();
@@ -717,9 +830,10 @@ export class CanvasBoard {
       if (!resizing) return;
       el.w = Math.max(80, rw + (e.clientX - sx) / this.scale);
       node.style.width = `${el.w}px`;
-      if (el.kind === "frame") {
-        el.h = Math.max(60, rh + (e.clientY - sy) / this.scale);
+      if (el.kind === "frame" || el.kind === "script") {
+        el.h = Math.max(el.kind === "script" ? 120 : 60, rh + (e.clientY - sy) / this.scale);
         node.style.height = `${el.h}px`;
+        if (el.kind === "script") node.addClass("has-fixed-h");
       }
     });
     const endResize = (e: PointerEvent) => {
@@ -775,6 +889,11 @@ export class CanvasBoard {
         menu.showAtMouseEvent(e);
         return;
       }
+      if (el.kind === "script") {
+        this.fillScriptMenu(menu, el, node);
+        menu.showAtMouseEvent(e);
+        return;
+      }
       menu.addItem((mi) =>
         mi.setTitle(t("editText")).setIcon("pencil").onClick(() => startEdit())
       );
@@ -826,6 +945,46 @@ export class CanvasBoard {
       );
       menu.showAtMouseEvent(e);
     });
+  }
+
+  private fillScriptMenu(menu: Menu, el: BoardElement, node: HTMLElement): void {
+    const scripts = this.scripts;
+    const key = runKey(this.boardId, el.id);
+    if (scripts) {
+      menu.addItem((mi) =>
+        mi.setTitle(t("changeScript")).setIcon("replace").onClick(() => this.changeScript(el))
+      );
+      menu.addItem((mi) =>
+        mi.setTitle(t("reloadScript")).setIcon("refresh-cw").onClick(() => {
+          if (el.script) scripts.registry.invalidate(el.script);
+        })
+      );
+      menu.addSeparator();
+      menu.addItem((mi) =>
+        mi.setTitle(t("copyLog")).setIcon("copy").onClick(() => copyRunLog(scripts.runner, key))
+      );
+      menu.addItem((mi) =>
+        mi.setTitle(t("clearLog")).setIcon("eraser").onClick(() => scripts.runner.reset(key))
+      );
+    }
+    if (el.h) {
+      // 恢复按内容自适应高度
+      menu.addItem((mi) =>
+        mi.setTitle(t("fitHeight")).setIcon("fold-vertical").onClick(() => {
+          el.h = 0;
+          node.style.removeProperty("height");
+          node.removeClass("has-fixed-h");
+          this.store.updateBoardElement(this.boardId, el.id, { h: 0 }, true);
+        })
+      );
+    }
+    menu.addSeparator();
+    menu.addItem((mi) =>
+      mi.setTitle(t("del")).setIcon("trash-2").onClick(() => {
+        this.stopScriptOf(el.id);
+        this.store.deleteBoardElement(this.boardId, el.id);
+      })
+    );
   }
 
   /** 色点弹出面板:直观色块,点击即选 */

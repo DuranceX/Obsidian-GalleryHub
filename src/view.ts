@@ -4,6 +4,7 @@ import { Importer } from "./importer";
 import { GalleryItem, ItemType, SortMode, GalleryHubSettings } from "./types";
 import { CanvasBoard } from "./canvas";
 import { ThumbCache } from "./thumbs";
+import { ScriptServices } from "./script-card";
 import { t } from "./i18n";
 import { openResource, targetIcon, openItem, canOpen, revealOrigin } from "./resource";
 import {
@@ -104,6 +105,7 @@ export class GalleryView extends ItemView {
   private mode: "grid" | "canvas" = "grid";
   private canvasHostEl!: HTMLElement;
   private canvas: CanvasBoard | null = null;
+  private scripts: ScriptServices;
   private activeBoardId: string | null = null;
   private modeBtns: { grid: HTMLElement; canvas: HTMLElement } | null = null;
   private boardBtnEl: HTMLButtonElement | null = null;
@@ -117,9 +119,11 @@ export class GalleryView extends ItemView {
     importer: Importer,
     getTheme: () => string,
     getSettings: () => GalleryHubSettings,
-    thumbs: ThumbCache
+    thumbs: ThumbCache,
+    scripts: ScriptServices
   ) {
     super(leaf);
+    this.scripts = scripts;
     this.store = store;
     this.importer = importer;
     this.getTheme = getTheme;
@@ -536,7 +540,8 @@ export class GalleryView extends ItemView {
       () => this.getTheme(),
       this.importer,
       (items) => this.deleteWithConfirm(items),
-      this.thumbs
+      this.thumbs,
+      this.scripts
     );
     this.refreshBoardSelect();
     this.renderSidebar(); // 更新侧边栏画布模块的选中态

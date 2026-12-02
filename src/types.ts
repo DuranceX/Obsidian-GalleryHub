@@ -121,13 +121,18 @@ export interface BoardMeta {
 /** 画布上的注释元素 */
 export interface BoardElement {
   id: string;
-  kind: "text" | "frame";
+  kind: "text" | "frame" | "script";
   x: number;
   y: number;
   w: number;
+  /** frame: 高度;script: 0 = 随内容自适应;text 不使用 */
   h: number;
-  /** text: 文字内容;frame: 框标题 */
+  /** text: 文字内容;frame: 框标题;script 不使用 */
   text: string;
+  /** script: 相对 {数据文件夹}/scripts 的脚本路径 */
+  script?: string;
+  /** script: 各输入项的当前值(按输入 id) */
+  values?: Record<string, string | number | boolean | string[]>;
   /** 颜色(色板 key 或 CSS 颜色),空 = 默认(文字随主题/框用琥珀) */
   color?: string;
   /** 文字元素字号(px),缺省 18 */
