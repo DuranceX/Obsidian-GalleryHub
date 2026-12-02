@@ -1,7 +1,9 @@
-import { App, Notice, TFile, TFolder, normalizePath } from "obsidian";
+import { App, FileSystemAdapter, Notice, TFile, TFolder, normalizePath } from "obsidian";
 import { GalleryStore, ASSETS_DIR } from "./store";
 import {
   GalleryItem,
+  GenMeta,
+  ItemType,
   emptyGen,
   newId,
   typeFromExt,
@@ -35,6 +37,39 @@ async function probeImageSize(
   } catch {
     return null;
   }
+}
+
+/** 读取视频像素尺寸(失败或超时返回 null,不阻塞导入) */
+function probeVideoSize(src: string): Promise<{ w: number; h: number } | null> {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.muted = true;
+    const done = (size: { w: number; h: number } | null) => {
+      window.clearTimeout(timer);
+      video.removeAttribute("src");
+      video.load();
+      resolve(size);
+    };
+    const timer = window.setTimeout(() => done(null), 8000);
+    video.addEventListener(
+      "loadedmetadata",
+      () => done(video.videoWidth && video.videoHeight ? { w: video.videoWidth, h: video.videoHeight } : null),
+      { once: true }
+    );
+    video.addEventListener("error", () => done(null), { once: true });
+    video.src = src;
+  });
+}
+
+/** 外部来源(如脚本输出)随文件一起带入的元数据 */
+export interface ImportMeta {
+  title?: string;
+  note?: string;
+  tags?: string[];
+  source?: string;
+  rating?: number;
+  gen?: Partial<GenMeta>;
 }
 
 /** 批量导入进度回调 */
@@ -268,6 +303,14 @@ export class Importer {
       new Notice(t("alreadyInLibrary"));
       return false;
     }
+    const item = await this.buildVaultItem(vaultPath, type);
+    this.store.addItem(item);
+    this.commitPendingAssetHashes([item.id]);
+    return true;
+  }
+
+  /** 为仓库内已有文件构造条目(不入库);assets 内文件排队计算指纹 */
+  private async buildVaultItem(vaultPath: string, type: ItemType): Promise<GalleryItem> {
     const now = new Date().toISOString();
     const name = vaultPath.split("/").pop() ?? vaultPath;
     const managed = normalizePath(vaultPath).startsWith(`${ASSETS_DIR}/`);
@@ -285,7 +328,8 @@ export class Importer {
     const systemFileObservation = managed
       ? await readSystemFileObservation(this.app, vaultPath)
       : null;
-    this.store.addItem({
+    if (managed && buffer) this.queueAssetHash(id, buffer);
+    return {
       id,
       type,
       createdAt: now,
@@ -305,12 +349,106 @@ export class Importer {
       source: "",
       gen: emptyGen(),
       layouts: {},
+    };
+  }
+
+  /**
+   * 按系统绝对路径导入(脚本输出等外部来源),不弹 Notice,失败抛出异常:
+   * - 仓库内的文件原地登记;已在库中则返回原条目(并应用传入的元数据)
+   * - 仓库外的图片/视频/音频复制进 assets 根目录
+   * - 其他格式做成指向该路径的链接卡片
+   * beforeAdd 在新条目入库前调用(可预先写入画布布局,入库时一次刷新)。
+   */
+  async importPath(
+    absPath: string,
+    meta: ImportMeta = {},
+    beforeAdd?: (item: GalleryItem) => void
+  ): Promise<{ item: GalleryItem; created: boolean }> {
+    const adapter = this.app.vault.adapter;
+    if (!(adapter instanceof FileSystemAdapter)) throw new Error(t("scriptDesktopOnly"));
+    // 插件加载器提供 CommonJS require;仅桌面端会走到这里
+    const fsp = require("node:fs/promises") as typeof import("node:fs/promises");
+    const nodePath = require("node:path") as typeof import("node:path");
+
+    const real = await fsp.realpath(absPath).catch(() => {
+      throw new Error(t("scriptOutputNotFound", { path: absPath }));
     });
-    if (managed && buffer) {
-      this.queueAssetHash(id, buffer);
-      this.commitPendingAssetHashes([id]);
+    const stat = await fsp.stat(real);
+    if (!stat.isFile()) throw new Error(t("scriptOutputNotFile", { path: absPath }));
+    const base = await fsp.realpath(adapter.getBasePath());
+    const rel = nodePath.relative(base, real);
+    const vaultPath =
+      rel && !rel.startsWith("..") && !nodePath.isAbsolute(rel)
+        ? normalizePath(rel.split(nodePath.sep).join("/"))
+        : null;
+    const name = nodePath.basename(real);
+    const type = typeFromExt(name.split(".").pop() ?? "");
+
+    // 已在库中:返回原条目
+    const existing = this.store
+      .getItems()
+      .find((it) =>
+        type
+          ? vaultPath !== null && it.path === vaultPath
+          : it.type === "link" && (it.url === (vaultPath ?? real) || it.url === absPath)
+      );
+    if (existing) {
+      const patch = this.metaPatch(existing, meta);
+      if (Object.keys(patch).length) this.store.updateItem(existing.id, patch);
+      return { item: existing, created: false };
     }
-    return true;
+
+    let item: GalleryItem;
+    if (!type) {
+      const now = new Date().toISOString();
+      item = {
+        id: newId(),
+        type: "link",
+        createdAt: now,
+        modifiedAt: now,
+        url: vaultPath ?? real,
+        title: name.replace(/\.[^.]+$/, ""),
+        fileName: name,
+        note: "",
+        tags: [],
+        rating: 0,
+        source: "",
+        gen: emptyGen(),
+        layouts: {},
+      };
+    } else if (vaultPath) {
+      item = await this.buildVaultItem(vaultPath, type);
+    } else {
+      const buf = await fsp.readFile(real);
+      const data = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+      const built = await this.buildItem(new File([data], name), undefined);
+      if (!built) throw new Error(t("unsupportedFormat", { name }));
+      item = built;
+    }
+    if (item.type === "video" && item.path && !(item.w && item.h)) {
+      const size = await probeVideoSize(adapter.getResourcePath(item.path));
+      if (size) {
+        item.w = size.w;
+        item.h = size.h;
+      }
+    }
+    Object.assign(item, this.metaPatch(item, meta));
+    beforeAdd?.(item);
+    this.store.addItem(item);
+    this.commitPendingAssetHashes([item.id]);
+    return { item, created: true };
+  }
+
+  /** 把外部元数据转成条目补丁(只取有值的字段;gen 与原值合并) */
+  private metaPatch(item: GalleryItem, meta: ImportMeta): Partial<GalleryItem> {
+    const patch: Partial<GalleryItem> = {};
+    if (meta.title) patch.title = meta.title;
+    if (meta.note) patch.note = meta.note;
+    if (meta.source) patch.source = meta.source;
+    if (meta.rating !== undefined) patch.rating = meta.rating;
+    if (meta.tags?.length) patch.tags = [...new Set([...item.tags, ...meta.tags])];
+    if (meta.gen && Object.keys(meta.gen).length) patch.gen = { ...item.gen, ...meta.gen };
+    return patch;
   }
 
   /** 新建链接卡片。target 可为 http(s) 网址 / 仓库相对路径 / 系统绝对路径 */

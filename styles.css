@@ -2928,6 +2928,11 @@
 
 .ghub-script-line.is-sys {
   font-style: italic;
+  color: var(--ghub-accent);
+}
+
+.ghub-script-line.is-sys.is-err {
+  color: var(--ghub-danger);
 }
 
 .ghub-script-log-empty {

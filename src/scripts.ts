@@ -502,10 +502,45 @@ export class ScriptRegistry {
 
 export type RunStatus = "idle" | "running" | "success" | "failed" | "stopped";
 
+/** 输出区的一行:err = 来自 stderr 或导入失败;sys = 插件自身产生的提示(非脚本输出) */
+export interface RunLine {
+  text: string;
+  err: boolean;
+  sys?: boolean;
+}
+
+/** 脚本通过 `::output::` 交回的结果文件 */
+export interface ScriptOutputRequest {
+  /** 绝对路径(相对路径已按脚本工作目录解析) */
+  path: string;
+  title?: string;
+  note?: string;
+  tags?: string[];
+  source?: string;
+  rating?: number;
+  gen?: Record<string, unknown>;
+}
+
+/** 输出处理器的上下文:同一次运行的 runId 相同,用于连续排布 */
+export interface ScriptRunContext {
+  key: string;
+  boardId: string;
+  elId: string;
+  runId: number;
+}
+
+/** 由插件注入:导入结果文件并放到画布,返回用于显示的名称;失败抛出异常 */
+export type ScriptOutputHandler = (
+  ctx: ScriptRunContext,
+  req: ScriptOutputRequest
+) => Promise<string>;
+
 export interface RunState {
   status: RunStatus;
   /** 最近的输出行(含 stderr,stderr 行带标记) */
-  lines: Array<{ text: string; err: boolean }>;
+  lines: RunLine[];
+  /** 本次运行已导入/导入失败的结果文件数 */
+  outputs: { imported: number; failed: number };
   /** 0-100;null = 未上报进度 */
   progress: number | null;
   progressText: string;
@@ -520,6 +555,29 @@ export interface RunState {
 
 const MAX_LINES = 500;
 const PROGRESS_RE = /^::progress::\s*(-?\d+(?:\.\d+)?)\s*%?\s*(.*)$/;
+const OUTPUT_RE = /^::output::\s*(.+?)\s*$/;
+
+const OUTPUT_META_KEYS = ["title", "note", "source"] as const;
+
+/** 解析 `::output::` 的载荷:纯路径,或带 path 的 JSON 对象 */
+export function parseOutputPayload(payload: string): Omit<ScriptOutputRequest, "path"> & { path: string } {
+  const raw = payload.trim();
+  if (!raw.startsWith("{")) return { path: raw.replace(/^(["'])(.*)\1$/, "$2") };
+  let obj: unknown;
+  try {
+    obj = JSON.parse(raw);
+  } catch (e) {
+    throw new Error(t("scriptOutputBadJson", { msg: (e as Error).message }));
+  }
+  const o = obj as Record<string, unknown>;
+  if (typeof o.path !== "string" || !o.path.trim()) throw new Error(t("scriptOutputNoPath"));
+  const req: ScriptOutputRequest = { path: o.path.trim() };
+  for (const k of OUTPUT_META_KEYS) if (typeof o[k] === "string") req[k] = o[k] as string;
+  if (Array.isArray(o.tags)) req.tags = o.tags.map(String).filter(Boolean);
+  if (typeof o.rating === "number") req.rating = Math.max(0, Math.min(5, Math.round(o.rating)));
+  if (o.gen && typeof o.gen === "object" && !Array.isArray(o.gen)) req.gen = o.gen as Record<string, unknown>;
+  return req;
+}
 
 interface ChildLike {
   pid?: number;
@@ -560,6 +618,7 @@ function emptyState(): RunState {
     exitCode: null,
     error: "",
     stopping: false,
+    outputs: { imported: 0, failed: 0 },
   };
 }
 
@@ -570,6 +629,9 @@ function emptyState(): RunState {
 export class ScriptRunner {
   private app: App;
   private registry: ScriptRegistry;
+  private runSeq = 0;
+  /** 结果文件处理器(插件注入);未注入时 `::output::` 行原样显示 */
+  onOutput: ScriptOutputHandler | null = null;
   private states = new Map<string, RunState>();
   private running = new Map<string, Running>();
   private listeners = new Map<string, Set<(s: RunState) => void>>();
@@ -612,7 +674,12 @@ export class ScriptRunner {
     this.emit(key);
   }
 
-  run(key: string, spec: ScriptSpec, values: Record<string, ScriptValue>, ctx: { boardId: string }): void {
+  run(
+    key: string,
+    spec: ScriptSpec,
+    values: Record<string, ScriptValue>,
+    ctx: { boardId: string; elId: string }
+  ): void {
     if (this.running.has(key)) return;
     const cp = requireDesktop<ChildProcessModule>("child_process");
     const nodePath = requireDesktop<typeof import("path")>("path");
@@ -660,15 +727,49 @@ export class ScriptRunner {
         : String(v);
     }
 
+    const runCtx: ScriptRunContext = { key, boardId: ctx.boardId, elId: ctx.elId, runId: ++this.runSeq };
+    const cwd = nodePath.dirname(scriptAbs);
+    const addLine = (line: RunLine) => {
+      state.lines.push(line);
+      if (state.lines.length > MAX_LINES) state.lines.splice(0, state.lines.length - MAX_LINES);
+    };
+    // 结果文件按出现顺序串行导入,保证画布上依次排布
+    let outputChain: Promise<void> = Promise.resolve();
+    const queueOutput = (payload: string) => {
+      const handler = this.onOutput;
+      if (!handler) return false;
+      outputChain = outputChain.then(async () => {
+        let label = payload;
+        try {
+          const req = parseOutputPayload(payload);
+          req.path = nodePath.resolve(cwd, req.path);
+          label = nodePath.basename(req.path);
+          const name = await handler(runCtx, req);
+          state.outputs.imported++;
+          addLine({ text: t("scriptOutputImported", { name }), err: false, sys: true });
+        } catch (e) {
+          state.outputs.failed++;
+          addLine({
+            text: t("scriptOutputFailed", { name: label, msg: (e as Error).message }),
+            err: true,
+            sys: true,
+          });
+        }
+        this.emit(key);
+      });
+      return true;
+    };
     const push = (text: string, err: boolean) => {
-      const m = PROGRESS_RE.exec(text.trim());
+      const trimmed = text.trim();
+      const m = PROGRESS_RE.exec(trimmed);
       if (m && !err) {
         state.progress = Math.max(0, Math.min(100, Number(m[1])));
         state.progressText = m[2] ?? "";
         return;
       }
-      state.lines.push({ text, err });
-      if (state.lines.length > MAX_LINES) state.lines.splice(0, state.lines.length - MAX_LINES);
+      const o = OUTPUT_RE.exec(trimmed);
+      if (o && !err && queueOutput(o[1])) return;
+      addLine({ text, err });
     };
     // 按行切分;\r 覆盖同一行(tqdm 等进度条)
     const makeSink = (err: boolean) => {
@@ -706,7 +807,7 @@ export class ScriptRunner {
     let child: ChildLike;
     try {
       child = cp.spawn(cmd, argv, {
-        cwd: nodePath.dirname(scriptAbs),
+        cwd,
         env,
         // POSIX 下自成进程组,停止时连同子进程一起结束
         detached: !Platform.isWin,
@@ -742,20 +843,23 @@ export class ScriptRunner {
       settled = true;
       out.end();
       errSink.end();
-      this.running.delete(key);
       if (running.killTimer !== null) window.clearTimeout(running.killTimer);
       state.endedAt = Date.now();
       state.exitCode = code;
-      state.stopping = false;
-      if (running.stopping) state.status = "stopped";
-      else if (code === 0) {
-        state.status = "success";
-        if (state.progress !== null) state.progress = 100;
-      } else {
-        state.status = "failed";
-        if (code === null && signal) state.error = t("scriptKilledBySignal", { signal });
-      }
-      this.emit(key);
+      // 进程已退出,但最后几个结果文件可能还在导入:导入完成后才算结束
+      void outputChain.then(() => {
+        this.running.delete(key);
+        state.stopping = false;
+        if (running.stopping) state.status = "stopped";
+        else if (code === 0) {
+          state.status = "success";
+          if (state.progress !== null) state.progress = 100;
+        } else {
+          state.status = "failed";
+          if (code === null && signal) state.error = t("scriptKilledBySignal", { signal });
+        }
+        this.emit(key);
+      });
     });
   }
 
@@ -763,6 +867,8 @@ export class ScriptRunner {
   stop(key: string): void {
     const r = this.running.get(key);
     if (!r || r.stopping) return;
+    // 进程已退出、只剩结果导入时不再发信号
+    if (this.states.get(key)?.endedAt) return;
     r.stopping = true;
     const s = this.states.get(key);
     if (s) s.stopping = true;

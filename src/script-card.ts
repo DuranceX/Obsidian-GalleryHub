@@ -201,7 +201,10 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
       logEl.createDiv({ cls: "ghub-script-log-empty", text: t("scriptNoOutput") });
     }
     for (const ln of lines) {
-      logEl.createDiv({ cls: "ghub-script-line" + (ln.err ? " is-err" : ""), text: ln.text || " " });
+      logEl.createDiv({
+        cls: "ghub-script-line" + (ln.err ? " is-err" : "") + (ln.sys ? " is-sys" : ""),
+        text: ln.text || " ",
+      });
     }
     if (s.error) logEl.createDiv({ cls: "ghub-script-line is-err is-sys", text: s.error });
     if (atBottom) logEl.scrollTop = logEl.scrollHeight;
@@ -217,6 +220,8 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
       parts.push(t("scriptDuration", { s: ((end - s.startedAt) / 1000).toFixed(1) }));
     }
     if (s.exitCode !== null) parts.push(t("scriptExit", { code: s.exitCode }));
+    if (s.outputs.imported) parts.push(t("scriptOutputsN", { n: s.outputs.imported }));
+    if (s.outputs.failed) parts.push(t("scriptOutputsFailedN", { n: s.outputs.failed }));
     metaEl.setText(parts.join(" · "));
   };
 
@@ -246,7 +251,7 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
       new Notice(err, 5000);
       return;
     }
-    services.runner.run(key, spec, merged, { boardId });
+    services.runner.run(key, spec, merged, { boardId, elId: el.id });
   });
 
   const buildBody = (entry: ScriptEntry) => {

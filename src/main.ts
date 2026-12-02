@@ -9,6 +9,7 @@ import {
 } from "obsidian";
 import { GalleryStore, ASSETS_DIR, DB_PATH, setDataRoot } from "./store";
 import { ScriptRegistry, ScriptRunner } from "./scripts";
+import { createOutputHandler } from "./script-output";
 import { Importer } from "./importer";
 import { ThumbCache } from "./thumbs";
 import { GalleryView, VIEW_TYPE_GALLERY } from "./view";
@@ -45,6 +46,8 @@ export default class GalleryHubPlugin extends Plugin {
     this.importer.thumbs = this.thumbs;
     this.scriptRegistry = new ScriptRegistry(this.app);
     this.scriptRunner = new ScriptRunner(this.app, this.scriptRegistry);
+    // 脚本用 `::output::` 交回的文件:入库并放到脚本卡片旁边
+    this.scriptRunner.onOutput = createOutputHandler(this.store, this.importer);
 
     this.registerView(
       VIEW_TYPE_GALLERY,
