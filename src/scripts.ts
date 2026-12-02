@@ -67,7 +67,7 @@ export interface ScriptInput {
   step?: number;
   /** file:允许的扩展名(不含点,小写) */
   extensions?: string[];
-  /** file:是否多选 */
+  /** file/folder:是否多选(min/max 此时表示数量范围) */
   multiple?: boolean;
 }
 
@@ -256,16 +256,21 @@ export function parseScriptSpec(path: string, source: string): ScriptSpec | null
   };
 }
 
+/** 值为列表的输入项:多选组,以及多选的文件/文件夹 */
+export function isListInput(inp: ScriptInput): boolean {
+  return inp.type === "checkbox" || ((inp.type === "file" || inp.type === "folder") && inp.multiple === true);
+}
+
 /** 输入项的初始值(未填写时) */
 export function initialValue(inp: ScriptInput): ScriptValue {
   if (inp.default !== undefined) {
-    if (inp.type === "checkbox" || (inp.type === "file" && inp.multiple)) {
+    if (isListInput(inp)) {
       return Array.isArray(inp.default) ? inp.default : [String(inp.default)];
     }
     if (inp.type === "toggle") return inp.default === true || inp.default === "true";
     return Array.isArray(inp.default) ? inp.default.join(",") : inp.default;
   }
-  if (inp.type === "checkbox" || (inp.type === "file" && inp.multiple)) return [];
+  if (isListInput(inp)) return [];
   if (inp.type === "toggle") return false;
   if (inp.type === "select" || inp.type === "radio") return inp.options[0]?.value ?? "";
   return "";
@@ -286,6 +291,17 @@ export function validateValues(
   for (const inp of spec.inputs) {
     const v = values[inp.id];
     if (inp.required && isEmpty(v)) return t("scriptRequired", { label: inp.label });
+    if (isListInput(inp) && Array.isArray(v)) {
+      if (inp.min !== undefined && v.length < inp.min && (inp.required || v.length > 0))
+        return t("scriptTooFew", { label: inp.label, n: inp.min });
+      if (inp.max !== undefined && v.length > inp.max)
+        return t("scriptTooMany", { label: inp.label, n: inp.max });
+    }
+    if (inp.type === "file" && inp.extensions?.length) {
+      const paths = Array.isArray(v) ? v : isEmpty(v) ? [] : [String(v)];
+      const bad = paths.find((p) => !hasExtension(p, inp.extensions!));
+      if (bad) return t("scriptBadExt", { label: inp.label, exts: inp.extensions.join(", "), name: basename(bad) });
+    }
     if (inp.type === "number" && !isEmpty(v)) {
       const n = Number(v);
       if (!isFinite(n)) return t("scriptNotNumber", { label: inp.label });
@@ -296,6 +312,16 @@ export function validateValues(
     }
   }
   return null;
+}
+
+export function basename(p: string): string {
+  return p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? p;
+}
+
+export function hasExtension(p: string, exts: string[]): boolean {
+  const name = basename(p);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && exts.includes(name.slice(dot + 1).toLowerCase());
 }
 
 // ================= 桌面能力 =================
@@ -335,6 +361,35 @@ interface ElectronModule {
   webUtils?: { getPathForFile(file: File): string };
 }
 
+/** 拖入的 File 对应的系统绝对路径;取不到返回 "" */
+export function systemPathOfFile(file: File): string {
+  const electron = requireDesktop<ElectronModule>("electron");
+  try {
+    const p = electron?.webUtils?.getPathForFile(file);
+    if (p) return p;
+  } catch {
+    /* 旧版 Electron 没有 webUtils */
+  }
+  return (file as File & { path?: string }).path ?? "";
+}
+
+/** 路径是否为文件夹(桌面端);拿不到 fs 时返回 null */
+export function isDirectoryPath(p: string): boolean | null {
+  const fs = requireDesktop<{ statSync(p: string): { isDirectory(): boolean } }>("fs");
+  if (!fs) return null;
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return null;
+  }
+}
+
+/** 本机绝对路径 → 可在 <img> 中加载的地址(桌面端为 app://…,与仓库内文件同一机制) */
+export function localFileUrl(absPath: string): string {
+  const norm = absPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  return Platform.resourcePathPrefix + encodeURI(norm).replace(/#/g, "%23").replace(/\?/g, "%3F");
+}
+
 /**
  * 选择系统文件/文件夹,只返回绝对路径(不复制、不入库)。
  * 优先用 Electron 原生对话框(支持选文件夹);不可用时退回 <input type=file>。
@@ -368,8 +423,7 @@ export async function pickSystemPaths(opts: {
     if (!opts.folder && opts.extensions?.length) {
       input.accept = opts.extensions.map((e) => `.${e}`).join(",");
     }
-    const pathOf = (f: File): string =>
-      electron?.webUtils?.getPathForFile(f) || (f as File & { path?: string }).path || "";
+    const pathOf = systemPathOfFile;
     input.addEventListener("change", () => {
       const files = Array.from(input.files ?? []);
       if (!files.length) return resolve([]);

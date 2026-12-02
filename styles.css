@@ -2834,6 +2834,204 @@
   border-color: var(--ghub-border-hover) !important;
 }
 
+/* 多选路径列表 */
+.ghub-script-count {
+  margin-left: auto;
+  font-weight: 400;
+  color: var(--ghub-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ghub-script-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 7px;
+  border: 1px dashed var(--ghub-border);
+  background: var(--ghub-bg);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.ghub-script-files.is-dragover {
+  border-color: var(--ghub-accent);
+  background: color-mix(in srgb, var(--ghub-accent) 8%, var(--ghub-bg));
+}
+
+.ghub-script-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ghub-script-files-empty {
+  padding: 10px 6px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--ghub-faint);
+}
+
+.ghub-script-file-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 6px;
+  border-radius: 6px;
+  background: var(--ghub-panel);
+  border: 1px solid var(--ghub-border);
+  cursor: grab;
+}
+
+.ghub-script-file-row:hover {
+  border-color: var(--ghub-border-hover);
+}
+
+.ghub-script-file-row.is-dragging {
+  opacity: 0.4;
+}
+
+.ghub-script-file-row.is-drop-before::before,
+.ghub-script-file-row.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ghub-accent);
+}
+
+.ghub-script-file-row.is-drop-before::before {
+  top: -4px;
+}
+
+.ghub-script-file-row.is-drop-after::after {
+  bottom: -4px;
+}
+
+.ghub-script-file-idx {
+  flex: none;
+  min-width: 16px;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--ghub-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.ghub-script-file-thumb {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  overflow: hidden;
+  --icon-size: 15px;
+  color: var(--ghub-muted);
+  background: var(--ghub-panel-2);
+}
+
+.ghub-script-file-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.ghub-script-file-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ghub-script-file-name,
+.ghub-script-file-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ghub-script-file-name {
+  font-size: 12px;
+}
+
+.ghub-script-file-dir {
+  font-size: 10.5px;
+  color: var(--ghub-faint);
+  font-family: var(--font-monospace);
+  direction: rtl;
+  text-align: left;
+}
+
+.ghub-root button.ghub-script-file-rm {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0 !important;
+  display: grid;
+  place-items: center;
+  --icon-size: 12px;
+  border-radius: 5px;
+  border: none !important;
+  background: transparent !important;
+  color: var(--ghub-faint) !important;
+  box-shadow: none !important;
+  cursor: pointer;
+}
+
+.ghub-root button.ghub-script-file-rm:hover {
+  color: var(--ghub-danger) !important;
+  background: var(--ghub-danger-bg) !important;
+}
+
+.ghub-script-files-foot {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.ghub-root button.ghub-script-files-add {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px !important;
+  font-size: 11.5px;
+  --icon-size: 13px;
+  border-radius: 6px;
+  border: 1px solid var(--ghub-border) !important;
+  background: var(--ghub-panel-2) !important;
+  color: var(--ghub-text) !important;
+  box-shadow: none !important;
+  cursor: pointer;
+}
+
+.ghub-root button.ghub-script-files-add:hover:not(:disabled) {
+  border-color: var(--ghub-border-hover) !important;
+}
+
+.ghub-root button.ghub-script-files-add:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ghub-root button.ghub-script-files-add span {
+  display: inline-flex;
+}
+
+.ghub-root .ghub-script-field input.ghub-script-files-input {
+  flex: 1;
+  height: 26px;
+  font-size: 11px !important;
+  font-family: var(--font-monospace);
+}
+
+.ghub-script-path.is-dragover input {
+  border-color: var(--ghub-accent) !important;
+}
+
 /* 输出区 */
 .ghub-script-out {
   display: flex;

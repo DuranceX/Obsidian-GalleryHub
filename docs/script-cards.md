@@ -72,8 +72,9 @@ On macOS, Obsidian launched from the Dock has a short PATH. The plugin adds `/op
 | `default` | all | Default value. Use a list for checkbox and multi-select file |
 | `options` | select, radio, checkbox (required) | List of options. Each item is a string or `{value, label}` |
 | `min` `max` `step` | number | Allowed range, checked before running |
-| `extensions` | file | Allowed extensions, e.g. `[mp4, mov]` (with or without the dot, case-insensitive) |
-| `multiple` | file | When `true`, several files can be selected |
+| `min` `max` | multi-select file, folder | Allowed number of entries, checked before running |
+| `extensions` | file | Allowed extensions, e.g. `[mp4, mov]` (with or without the dot, case-insensitive), checked before running |
+| `multiple` | file, folder | When `true`, several entries can be selected |
 
 ### Input types
 
@@ -87,9 +88,16 @@ On macOS, Obsidian launched from the Dock has a short PATH. The plugin adds `/op
 | `checkbox` | Checkbox group | list of values |
 | `toggle` | Switch | boolean |
 | `file` | Path box + system file picker | absolute path (a list when `multiple`) |
-| `folder` | Path box + system folder picker | absolute path |
+| `folder` | Path box + system folder picker | absolute path (a list when `multiple`) |
 
 The file and folder pickers only record a path. Nothing is copied into the vault. You can also type a path into the box: relative paths are resolved against the vault root and converted to absolute paths before the script runs.
+
+A multi-select file or folder input is shown as a list:
+
+- Each entry is numbered, and images show a thumbnail. The list order is the order the script receives, and you can drag entries to reorder them.
+- Add entries with "Add files…", by dragging them in from Finder or Explorer, or by typing a path in the box below and pressing Enter.
+- Files that don't match `extensions`, and files dropped onto a folder list, are skipped with a count of how many.
+- When `max` is set, the label shows "selected / max", and no more entries can be added once the limit is reached.
 
 ## Reading inputs in the script
 

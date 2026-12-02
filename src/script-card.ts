@@ -1,6 +1,6 @@
 import { App, FuzzySuggestModal, Notice, setIcon } from "obsidian";
 import { t } from "./i18n";
-import { BoardElement } from "./types";
+import { BoardElement, typeFromExt } from "./types";
 import {
   RunState,
   ScriptEntry,
@@ -9,10 +9,15 @@ import {
   ScriptRunner,
   ScriptSpec,
   ScriptValue,
+  basename,
   canRunScripts,
+  hasExtension,
   initialValue,
+  isDirectoryPath,
+  localFileUrl,
   pickSystemPaths,
   scriptsDir,
+  systemPathOfFile,
   validateValues,
 } from "./scripts";
 
@@ -285,6 +290,218 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
     onState(services.runner.state(key));
   };
 
+  /** 仓库相对路径 → 绝对路径(仅用于显示缩略图) */
+  const absForDisplay = (p: string): string => {
+    const vault = services.registry.vaultAbs();
+    if (!vault || /^([a-zA-Z]:[\\/]|[\\/])/.test(p)) return p;
+    return `${vault}/${p}`;
+  };
+
+  /** 拖入的系统文件按输入项类型过滤;返回接受的路径与被拒数量 */
+  const acceptDropped = (inp: ScriptInput, files: FileList | null): { ok: string[]; rejected: number } => {
+    const ok: string[] = [];
+    let rejected = 0;
+    for (const f of Array.from(files ?? [])) {
+      const path = systemPathOfFile(f);
+      const dir = path ? isDirectoryPath(path) : null;
+      const fits =
+        !!path &&
+        (inp.type === "folder"
+          ? dir === true
+          : dir !== true && (!inp.extensions?.length || hasExtension(path, inp.extensions)));
+      if (fits) ok.push(path);
+      else rejected++;
+    }
+    return { ok, rejected };
+  };
+
+  /** 允许把系统文件拖到某个区域;阻止画布把它当成导入 */
+  const makeDropTarget = (
+    target: HTMLElement,
+    inp: ScriptInput,
+    onPaths: (paths: string[]) => void,
+    isInternal: (e: DragEvent) => boolean = () => false
+  ) => {
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+    target.addEventListener("dragover", (e) => {
+      if (isInternal(e) || !hasFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = runnable ? "copy" : "none";
+      target.addClass("is-dragover");
+    });
+    target.addEventListener("dragleave", (e) => {
+      if (!target.contains(e.relatedTarget as Node | null)) target.removeClass("is-dragover");
+    });
+    target.addEventListener("drop", (e) => {
+      if (isInternal(e) || !hasFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      target.removeClass("is-dragover");
+      if (fieldset?.disabled) return;
+      const { ok, rejected } = acceptDropped(inp, e.dataTransfer?.files ?? null);
+      if (rejected) new Notice(t("scriptDropRejected", { n: rejected }), 4000);
+      if (ok.length) onPaths(ok);
+    });
+  };
+
+  const renderPathSingle = (row: HTMLElement, inp: ScriptInput, cur: string) => {
+    const wrap = row.createDiv({ cls: "ghub-script-path" });
+    const field = wrap.createEl("input", {
+      attr: { type: "text", placeholder: inp.placeholder ?? t("scriptFilePlaceholder") },
+    });
+    field.value = cur;
+    const commit = () => setValue(inp.id, field.value);
+    field.addEventListener("input", commit);
+    const browse = wrap.createEl("button", {
+      cls: "ghub-script-browse",
+      attr: { "aria-label": t("scriptBrowse"), title: t("scriptBrowse"), type: "button" },
+    });
+    setIcon(browse, inp.type === "folder" ? "folder-open" : "file-search");
+    browse.disabled = !runnable;
+    browse.addEventListener("click", () => {
+      void pickSystemPaths({ folder: inp.type === "folder", multiple: false, extensions: inp.extensions }).then(
+        (paths) => {
+          if (!paths.length) return;
+          field.value = paths[0];
+          commit();
+        }
+      );
+    });
+    makeDropTarget(wrap, inp, (paths) => {
+      field.value = paths[0];
+      commit();
+    });
+  };
+
+  const renderPathList = (row: HTMLElement, labelRow: HTMLElement, inp: ScriptInput, initial: string[]) => {
+    const items = [...initial];
+    const counter = inp.max !== undefined ? labelRow.createSpan({ cls: "ghub-script-count" }) : null;
+    const box = row.createDiv({ cls: "ghub-script-files" });
+    const listEl = box.createDiv({ cls: "ghub-script-files-list" });
+    const isImage = (p: string) => inp.type === "file" && typeFromExt(basename(p).split(".").pop() ?? "") === "image";
+    const DRAG_TYPE = "application/x-ghub-script-path";
+    let dragFrom = -1;
+
+    const commit = () => {
+      setValue(inp.id, [...items]);
+      render();
+    };
+    const add = (paths: string[]) => {
+      let added = 0;
+      for (const p of paths) {
+        if (items.includes(p)) continue;
+        if (inp.max !== undefined && items.length >= inp.max) {
+          new Notice(t("scriptMaxReached", { n: inp.max }), 4000);
+          break;
+        }
+        items.push(p);
+        added++;
+      }
+      if (added) commit();
+    };
+
+    const render = () => {
+      listEl.empty();
+      if (counter) counter.setText(`${items.length} / ${inp.max}`);
+      if (!items.length) {
+        listEl.createDiv({
+          cls: "ghub-script-files-empty",
+          text: inp.type === "folder" ? t("scriptDropHintFolder") : t("scriptDropHint"),
+        });
+      }
+      items.forEach((p, i) => {
+        const it = listEl.createDiv({ cls: "ghub-script-file-row", attr: { draggable: "true", title: p } });
+        it.createSpan({ cls: "ghub-script-file-idx", text: String(i + 1) });
+        const thumb = it.createDiv({ cls: "ghub-script-file-thumb" });
+        if (isImage(p)) {
+          const img = thumb.createEl("img", { attr: { alt: "", draggable: "false" } });
+          img.addEventListener("error", () => {
+            img.remove();
+            setIcon(thumb, "image-off");
+          });
+          img.src = localFileUrl(absForDisplay(p));
+        } else {
+          setIcon(thumb, inp.type === "folder" ? "folder" : "file");
+        }
+        const text = it.createDiv({ cls: "ghub-script-file-text" });
+        text.createDiv({ cls: "ghub-script-file-name", text: basename(p) });
+        const parent = p.slice(0, Math.max(0, p.length - basename(p).length)).replace(/[\\/]+$/, "");
+        if (parent) text.createDiv({ cls: "ghub-script-file-dir", text: parent });
+        const rm = it.createEl("button", {
+          cls: "ghub-script-file-rm",
+          attr: { type: "button", "aria-label": t("scriptRemove"), title: t("scriptRemove") },
+        });
+        setIcon(rm, "x");
+        rm.addEventListener("click", () => {
+          items.splice(i, 1);
+          commit();
+        });
+
+        // 拖动调整顺序(顺序即 <Picture N> 编号)
+        it.addEventListener("dragstart", (e) => {
+          dragFrom = i;
+          e.dataTransfer?.setData(DRAG_TYPE, String(i));
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+          it.addClass("is-dragging");
+        });
+        it.addEventListener("dragend", () => {
+          dragFrom = -1;
+          it.removeClass("is-dragging");
+          listEl.querySelectorAll(".is-drop-before, .is-drop-after").forEach((n) =>
+            n.removeClass("is-drop-before", "is-drop-after")
+          );
+        });
+        it.addEventListener("dragover", (e) => {
+          if (dragFrom < 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const r = it.getBoundingClientRect();
+          const after = e.clientY > r.top + r.height / 2;
+          it.toggleClass("is-drop-after", after);
+          it.toggleClass("is-drop-before", !after);
+        });
+        it.addEventListener("dragleave", () => it.removeClass("is-drop-before", "is-drop-after"));
+        it.addEventListener("drop", (e) => {
+          if (dragFrom < 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const r = it.getBoundingClientRect();
+          let to = e.clientY > r.top + r.height / 2 ? i + 1 : i;
+          const [moved] = items.splice(dragFrom, 1);
+          if (dragFrom < to) to--;
+          items.splice(to, 0, moved);
+          dragFrom = -1;
+          commit();
+        });
+      });
+    };
+
+    const foot = box.createDiv({ cls: "ghub-script-files-foot" });
+    const addBtn = foot.createEl("button", { cls: "ghub-script-files-add", attr: { type: "button" } });
+    setIcon(addBtn.createSpan(), inp.type === "folder" ? "folder-plus" : "file-plus");
+    addBtn.createSpan({ text: inp.type === "folder" ? t("scriptAddFolders") : t("scriptAddFiles") });
+    addBtn.disabled = !runnable;
+    addBtn.addEventListener("click", () => {
+      void pickSystemPaths({ folder: inp.type === "folder", multiple: true, extensions: inp.extensions }).then(add);
+    });
+    const pathInput = foot.createEl("input", {
+      cls: "ghub-script-files-input",
+      attr: { type: "text", placeholder: inp.placeholder ?? t("scriptPathInputHint") },
+    });
+    pathInput.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault();
+      const v = pathInput.value.trim().replace(/^(["'])(.*)\1$/, "$2");
+      if (!v) return;
+      pathInput.value = "";
+      add([v]);
+    });
+
+    makeDropTarget(box, inp, add, () => dragFrom >= 0);
+    render();
+  };
+
   const renderField = (parent: HTMLElement, inp: ScriptInput) => {
     const row = parent.createDiv({ cls: `ghub-script-field is-${inp.type}` });
     const name = `ghub-${el.id}-${inp.id}`;
@@ -361,37 +578,8 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
       }
       case "file":
       case "folder": {
-        const multiple = inp.type === "file" && inp.multiple === true;
-        const wrap = row.createDiv({ cls: "ghub-script-path" });
-        const field = multiple
-          ? wrap.createEl("textarea", { attr: { rows: "2", placeholder: inp.placeholder ?? t("scriptFilesPlaceholder") } })
-          : wrap.createEl("input", { attr: { type: "text", placeholder: inp.placeholder ?? t("scriptFilePlaceholder") } });
-        field.value = Array.isArray(cur) ? cur.join("\n") : String(cur);
-        const commit = () =>
-          setValue(
-            inp.id,
-            multiple ? field.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : field.value
-          );
-        field.addEventListener("input", commit);
-        const browse = wrap.createEl("button", {
-          cls: "ghub-script-browse",
-          attr: { "aria-label": t("scriptBrowse"), title: t("scriptBrowse"), type: "button" },
-        });
-        setIcon(browse, inp.type === "folder" ? "folder-open" : "file-search");
-        browse.disabled = !runnable;
-        browse.addEventListener("click", () => {
-          void pickSystemPaths({
-            folder: inp.type === "folder",
-            multiple,
-            extensions: inp.extensions,
-          }).then((paths) => {
-            if (!paths.length) return;
-            field.value = multiple
-              ? [...field.value.split(/\r?\n/).filter((s) => s.trim()), ...paths].join("\n")
-              : paths[0];
-            commit();
-          });
-        });
+        if (inp.multiple) renderPathList(row, labelRow, inp, Array.isArray(cur) ? cur : []);
+        else renderPathSingle(row, inp, Array.isArray(cur) ? (cur[0] ?? "") : String(cur));
         break;
       }
     }
