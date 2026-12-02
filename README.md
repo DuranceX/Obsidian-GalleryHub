@@ -45,6 +45,13 @@ GalleryHub brings it all into Obsidian: data (JSON + original files) lives insid
 - Drop files straight onto the canvas — they're imported and placed where you dropped them
 - Multiple boards: create / rename / delete, quick access from the sidebar
 
+### Script cards (desktop)
+- Run your own scripts from `GalleryHub/scripts/` right on the canvas: Python, Node, shell, or any interpreter
+- A script declares its inputs in a comment header; the card renders a form (text, number, dropdown, radio, checkbox, toggle, file/folder picker)
+- Play / stop button with live output, a progress bar and an animated border while running; stopping ends the whole process tree
+- Images and videos the script produces are imported and placed next to the card, with optional title, tags and prompt metadata
+- **Script format: [docs/script-cards.md](docs/script-cards.md)**
+
 ### Detail lightbox
 - Large viewer: click to zoom to native size, drag to pan; prev/next navigation (buttons or ←/→)
 - Inline title editing, star rating, tag chips editor, source link, custom source file location
@@ -62,7 +69,8 @@ Your vault/
 └── GalleryHub/            # location configurable in settings
     ├── gallery.json        # the single database (open schema, versioned)
     ├── gallery.json.bak    # automatic per-session backup
-    └── assets/             # original files, organized in folders
+    ├── assets/             # original files, organized in folders
+    └── scripts/            # scripts for script cards (see docs/script-cards.md)
 ```
 
 - Plain text + original files — readable without the plugin, portable forever
@@ -96,6 +104,9 @@ src/
 ├── main.ts       plugin entry: view registration, commands, settings, theme/locale
 ├── view.ts       GalleryView: masonry, sidebar (tree/boards/filters), multi-select, mode switch
 ├── canvas.ts     CanvasBoard: infinite canvas (pan/zoom/cards/text/frames/palette)
+├── scripts.ts    script cards: header parsing, script registry, child-process runner
+├── script-card.ts    script card UI: form fields, run/stop, progress and output
+├── script-output.ts  imports script result files and places them on the board
 ├── store.ts      data layer: gallery.json I/O, debounced saves, backups, boards & elements CRUD
 ├── importer.ts   import & file ops: ingest, folder tree operations, batch move/delete
 ├── detail.ts     detail lightbox and all dialogs (link/folder/confirm/batch edit)
