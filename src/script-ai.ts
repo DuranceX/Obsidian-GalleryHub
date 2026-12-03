@@ -20,6 +20,7 @@ interface CpLike {
 }
 
 interface FsLike {
+  existsSync(p: string): boolean;
   mkdtempSync(prefix: string): string;
   copyFileSync(src: string, dest: string): void;
   rmSync(p: string, opts: { recursive: boolean; force: boolean }): void;
@@ -113,6 +114,11 @@ export function runAi(req: AiRequest): AiHandle {
       }
     };
     const names: string[] = [];
+    const missing = req.images.find((p) => !fs.existsSync(p));
+    if (missing) {
+      cleanup();
+      return reject(new Error(t("aiImageMissing", { path: missing })));
+    }
     try {
       req.images.forEach((p, i) => {
         const name = `image-${i + 1}${path.extname(p) || ".jpg"}`;
