@@ -75,6 +75,7 @@ On macOS, Obsidian launched from the Dock has a short PATH. The plugin adds `/op
 | `min` `max` | multi-select file, folder | Allowed number of entries, checked before running |
 | `extensions` | file | Allowed extensions, e.g. `[mp4, mov]` (with or without the dot, case-insensitive), checked before running |
 | `multiple` | file, folder | When `true`, several entries can be selected |
+| `assist` | text, textarea | Shows an AI button beside the label. See [AI assist](#ai-assist) |
 
 ### Input types
 
@@ -98,6 +99,33 @@ A multi-select file or folder input is shown as a list:
 - Add entries with "Add files…", by dragging them in from Finder or Explorer, or by typing a path in the box below and pressing Enter.
 - Files that don't match `extensions`, and files dropped onto a folder list, are skipped with a count of how many.
 - When `max` is set, the label shows "selected / max", and no more entries can be added once the limit is reached.
+
+### AI assist
+
+Add `assist` to a `text` or `textarea` input to show an AI button beside its label. It opens a panel where the user can ask the AI to write or adjust the text in that box.
+
+```yaml
+- id: prompt
+  type: textarea
+  label: Prompt
+  assist:
+    guide: _lib/prompt-guide.md
+    context: [refs, notes]
+```
+
+| Key | Description |
+|---|---|
+| `guide` | Optional. A writing guide, as a path relative to the scripts folder (it cannot point outside it). The whole file is given to the AI. Files and folders starting with `_` are not listed as scripts, so `_lib/` is a good place for guides |
+| `context` | Optional. Ids of other inputs to hand to the AI. Text-like inputs are passed as text. Image files in file inputs (png, jpg, jpeg, webp, gif) are attached as reference images, numbered in list order |
+
+`assist: true` enables the button with no guide and no context.
+
+How it works:
+
+- The plugin runs the local command set in the plugin settings (default `claude -p`). The prompt goes in through stdin and the reply is read from stdout. The command must be able to read image files from its working directory if reference images are used.
+- Reference images are copied to a temporary folder that is used as the working directory and deleted afterwards.
+- The panel offers quick actions and a free-form instruction. The suggestion is shown next to the current text and can be edited before use. **Replace** overwrites the box, **Append** adds it after the current text, and **Retry** asks again. After replacing or appending, **Undo** appears beside the button to restore the previous text.
+- Desktop only. The text and the reference images are handed to whatever the command talks to, so choose a command you trust with them.
 
 ## Reading inputs in the script
 

@@ -1,5 +1,8 @@
 import { App, FuzzySuggestModal, Notice, setIcon } from "obsidian";
 import { t } from "./i18n";
+import { readGuide } from "./script-ai";
+import { innerScrollWantsWheel } from "./wheel";
+import { AiAssistPanel } from "./script-ai-panel";
 import { BoardElement, typeFromExt } from "./types";
 import {
   RunState,
@@ -24,6 +27,8 @@ import {
 export interface ScriptServices {
   registry: ScriptRegistry;
   runner: ScriptRunner;
+  /** 设置里配置的 AI 辅助命令 */
+  aiCommand: () => string;
 }
 
 /** 列表最多显示的输出行(运行器保留更多,复制输出时全部带上) */
@@ -124,20 +129,12 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
     body.addEventListener(ev, stop);
   }
   runBtn.addEventListener("pointerdown", stop);
-  // 指针下有可滚动区域(卡片内容区/输出区/多行输入)时,滚轮滚动它而不是缩放画布;
-  // Ctrl/⌘+滚轮仍缩放
+  // 只有多行输入、列表、输出区这类组件在该方向上还能滚动时才抢滚轮;
+  // 卡片内容区本身不拦截,其余情况(含滚到头)交给画布缩放/平移
   body.addEventListener(
     "wheel",
     (e) => {
-      if (e.ctrlKey || e.metaKey) return;
-      for (let n = e.target as HTMLElement | null; n && n !== node; n = n.parentElement) {
-        if (n.scrollHeight <= n.clientHeight + 1) continue;
-        const oy = getComputedStyle(n).overflowY;
-        if (oy === "auto" || oy === "scroll") {
-          e.stopPropagation();
-          return;
-        }
-      }
+      if (innerScrollWantsWheel(e, node, body)) e.stopPropagation();
     },
     { passive: true }
   );
@@ -151,6 +148,8 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
   let metaEl: HTMLElement | null = null;
   let tickTimer: number | null = null;
   let disposed = false;
+  let aiPanel: AiAssistPanel | null = null;
+  let aiPanelFor = "";
 
   const setValue = (id: string, v: ScriptValue) => {
     values[id] = v;
@@ -502,6 +501,100 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
     render();
   };
 
+  const IMAGE_EXTS = ["png", "jpg", "jpeg", "webp", "gif"];
+
+  /** 文本框标签行右侧的 AI 辅助入口:弹层里生成建议,可替换/追加,并能撤销 */
+  const attachAssist = (
+    labelRow: HTMLElement,
+    inp: ScriptInput,
+    field: HTMLInputElement | HTMLTextAreaElement
+  ) => {
+    const assist = inp.assist;
+    if (!assist) return;
+    const tools = labelRow.createSpan({ cls: "ghub-ai-tools" });
+    let undoText: string | null = null;
+    const undoBtn = tools.createEl("button", {
+      cls: "ghub-ai-undo is-hidden",
+      text: t("aiUndo"),
+      attr: { type: "button" },
+    });
+    undoBtn.addEventListener("click", () => {
+      if (undoText === null) return;
+      field.value = undoText;
+      setValue(inp.id, undoText);
+      undoText = null;
+      undoBtn.addClass("is-hidden");
+    });
+    const btn = tools.createEl("button", {
+      attr: {
+        type: "button",
+        "aria-label": t("aiAssist"),
+        title: runnable ? t("aiAssist") : t("aiDesktopOnly"),
+      },
+    });
+    setIcon(btn.createSpan(), "sparkles");
+    btn.createSpan({ text: "AI" });
+    btn.disabled = !runnable;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const fields: Array<{ label: string; text: string }> = [];
+      const images: string[] = [];
+      for (const id of assist.context) {
+        const src = spec?.inputs.find((x) => x.id === id);
+        if (!src) continue;
+        const v = values[id] ?? initialValue(src);
+        if (src.type === "file" || src.type === "folder") {
+          const paths = Array.isArray(v) ? v : v ? [String(v)] : [];
+          for (const p of paths) if (hasExtension(p, IMAGE_EXTS)) images.push(absForDisplay(p));
+          continue;
+        }
+        fields.push({ label: src.label, text: Array.isArray(v) ? v.join(", ") : String(v) });
+      }
+      if (aiPanel && aiPanelFor === inp.id) {
+        aiPanel.close();
+        return;
+      }
+      aiPanel?.close();
+      const panel = new AiAssistPanel(node, {
+        title: inp.label,
+        anchor: field,
+        current: field.value,
+        imageCount: images.length,
+        buildRequest: (instruction, current) => {
+          const scriptsAbs = services.registry.absDir();
+          if (assist.guide && !scriptsAbs) throw new Error(t("aiDesktopOnly"));
+          return {
+            command: services.aiCommand(),
+            guide: readGuide(scriptsAbs ?? "", assist.guide),
+            instruction,
+            current,
+            fields,
+            images,
+          };
+        },
+        onApply: (text, mode) => {
+          undoText = field.value;
+          field.value =
+            mode === "append" && field.value.trim()
+              ? `${field.value.replace(/\s+$/, "")}\n${text}`
+              : text;
+          setValue(inp.id, field.value);
+          undoBtn.removeClass("is-hidden");
+          new Notice(t("aiApplied"), 4000);
+        },
+        onClose: () => {
+          if (aiPanel === panel) {
+            aiPanel = null;
+            aiPanelFor = "";
+          }
+        },
+      });
+      aiPanel = panel;
+      aiPanelFor = inp.id;
+      panel.open();
+    });
+  };
+
   const renderField = (parent: HTMLElement, inp: ScriptInput) => {
     const row = parent.createDiv({ cls: `ghub-script-field is-${inp.type}` });
     const name = `ghub-${el.id}-${inp.id}`;
@@ -524,6 +617,7 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
         if (inp.max !== undefined) input.max = String(inp.max);
         if (inp.step !== undefined) input.step = String(inp.step);
         input.value = String(cur);
+        if (inp.assist) attachAssist(labelRow, inp, input);
         input.addEventListener("input", () =>
           setValue(inp.id, inp.type === "number" && input.value !== "" ? Number(input.value) : input.value)
         );
@@ -533,6 +627,7 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
         const ta = row.createEl("textarea", { attr: { rows: "3", placeholder: inp.placeholder ?? "" } });
         ta.value = String(cur);
         ta.addEventListener("input", () => setValue(inp.id, ta.value));
+        if (inp.assist) attachAssist(labelRow, inp, ta);
         break;
       }
       case "select": {
@@ -599,6 +694,7 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
 
   return () => {
     disposed = true;
+    aiPanel?.close();
     if (tickTimer !== null) window.clearInterval(tickTimer);
     for (const fn of cleanups) fn();
   };

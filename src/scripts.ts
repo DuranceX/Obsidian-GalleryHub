@@ -69,6 +69,15 @@ export interface ScriptInput {
   extensions?: string[];
   /** file/folder:是否多选(min/max 此时表示数量范围) */
   multiple?: boolean;
+  /** text/textarea:启用 AI 辅助 */
+  assist?: ScriptAssist;
+}
+
+export interface ScriptAssist {
+  /** 写法规范文件(相对 scripts 目录),全文作为 AI 的参考资料 */
+  guide?: string;
+  /** 一并交给 AI 的其他输入项 id;其中的图片文件会作为参考图附上 */
+  context: string[];
 }
 
 export interface ScriptSpec {
@@ -145,7 +154,7 @@ function defaultRunner(path: string): string[] {
 }
 
 /** 把一行命令拆成参数,支持双引号/单引号包裹含空格的路径 */
-function splitCommand(cmd: string): string[] {
+export function splitCommand(cmd: string): string[] {
   const out: string[] = [];
   const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
   let m: RegExpExecArray | null;
@@ -216,7 +225,18 @@ function parseInput(raw: unknown, index: number): ScriptInput {
     step: num(r.step),
     extensions: exts?.length ? exts : undefined,
     multiple: r.multiple === true,
+    assist: parseAssist(r.assist, type),
   };
+}
+
+/** assist: true 或 {guide, context};只对 text/textarea 生效 */
+function parseAssist(raw: unknown, type: ScriptInputType): ScriptAssist | undefined {
+  if (!raw || (type !== "text" && type !== "textarea")) return undefined;
+  if (raw === true) return { context: [] };
+  if (typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const context = Array.isArray(r.context) ? r.context.map(String).filter(Boolean) : [];
+  return { guide: asString(r.guide)?.trim() || undefined, context };
 }
 
 /** 解析脚本源码为声明;无 galleryhub 头返回 null,格式错误抛出带说明的异常 */
@@ -328,7 +348,7 @@ export function hasExtension(p: string, exts: string[]): boolean {
 
 type NodeRequire = (mod: string) => unknown;
 
-function requireDesktop<T>(mod: string): T | null {
+export function requireDesktop<T>(mod: string): T | null {
   if (!Platform.isDesktopApp) return null;
   const req = (window as unknown as { require?: NodeRequire }).require;
   if (typeof req !== "function") return null;
@@ -1009,7 +1029,7 @@ export class ScriptRunner {
 }
 
 /** GUI 启动的 Obsidian 在 macOS/Linux 上 PATH 很短,补上常见的用户级 bin 目录 */
-function augmentPath(cur: string, nodePath: typeof import("path")): string {
+export function augmentPath(cur: string, nodePath: typeof import("path")): string {
   if (Platform.isWin) return cur;
   const home = process.env.HOME ?? "";
   const extra = [
@@ -1020,6 +1040,16 @@ function augmentPath(cur: string, nodePath: typeof import("path")): string {
     "/usr/bin",
     "/bin",
   ].filter(Boolean) as string[];
+  // nvm 安装的全局命令(如 claude)在各版本目录下,不在默认 PATH 里
+  const fs = requireDesktop<{ readdirSync(p: string): string[] }>("fs");
+  if (home && fs) {
+    const root = nodePath.join(home, ".nvm", "versions", "node");
+    try {
+      for (const v of fs.readdirSync(root).sort().reverse()) extra.push(nodePath.join(root, v, "bin"));
+    } catch {
+      /* 没装 nvm */
+    }
+  }
   const parts = cur.split(":").filter(Boolean);
   for (const p of extra) if (!parts.includes(p)) parts.push(p);
   return parts.join(":");

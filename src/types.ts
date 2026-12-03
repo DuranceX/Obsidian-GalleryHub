@@ -31,9 +31,12 @@ export interface GalleryHubSettings {
   skipDeleteConfirm: boolean;
   /** 导入外部视觉资产时，以原始文件名保存；重名时自动编号 */
   preserveOriginalFileName: boolean;
+  /** AI 辅助使用的本机命令行:提示词走标准输入,结果读标准输出 */
+  aiCommand: string;
 }
 
 export const DEFAULT_SETTINGS: GalleryHubSettings = {
+  aiCommand: "claude -p",
   colorMode: "dark",
   accentColor: "",
   language: "auto",
