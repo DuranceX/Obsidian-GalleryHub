@@ -59,7 +59,11 @@ export default class GalleryHubPlugin extends Plugin {
           () => this.themeClass(),
           () => this.settings,
           this.thumbs,
-          { registry: this.scriptRegistry, runner: this.scriptRunner }
+          {
+            registry: this.scriptRegistry,
+            runner: this.scriptRunner,
+            aiCommand: () => this.settings.aiCommand,
+          }
         );
         view.onSettingsChanged = () => void this.saveSettings();
         return view;
@@ -290,6 +294,10 @@ function parseSettings(value: unknown): GalleryHubSettings {
       typeof value.preserveOriginalFileName === "boolean"
         ? value.preserveOriginalFileName
         : DEFAULT_SETTINGS.preserveOriginalFileName,
+    aiCommand:
+      typeof value.aiCommand === "string" && value.aiCommand.trim()
+        ? value.aiCommand
+        : DEFAULT_SETTINGS.aiCommand,
   };
 }
 
@@ -508,6 +516,19 @@ class GalleryHubSettingTab extends PluginSettingTab {
           this.plugin.settings.skipDeleteConfirm = v;
           await this.plugin.saveSettings();
         })
+      );
+
+    new Setting(containerEl)
+      .setName(t("settingAiCommand"))
+      .setDesc(t("settingAiCommandDesc"))
+      .addText((tx) =>
+        tx
+          .setPlaceholder(DEFAULT_SETTINGS.aiCommand)
+          .setValue(this.plugin.settings.aiCommand)
+          .onChange(async (v) => {
+            this.plugin.settings.aiCommand = v.trim() || DEFAULT_SETTINGS.aiCommand;
+            await this.plugin.saveSettings();
+          })
       );
   }
 }

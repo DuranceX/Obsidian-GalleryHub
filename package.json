@@ -1,6 +1,6 @@
 {
   "name": "obsidian-gallery-hub",
-  "version": "0.14.1",
+  "version": "0.14.2",
   "description": "GalleryHub - art asset gallery plugin for Obsidian (images / videos / links with AI-gen prompt metadata)",
   "main": "dist/main.js",
   "scripts": {
@@ -9,7 +9,11 @@
     "typecheck": "tsc --noEmit",
     "deploy": "node scripts/deploy.mjs"
   },
-  "keywords": ["obsidian", "plugin", "gallery"],
+  "keywords": [
+    "obsidian",
+    "plugin",
+    "gallery"
+  ],
   "author": "DuranceX",
   "license": "MIT",
   "devDependencies": {

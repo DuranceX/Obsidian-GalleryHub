@@ -17,6 +17,8 @@ import {
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 8;
 const DEFAULT_CARD_W = 320;
+/** 视频卡片底部原生控制条的高度(画布坐标),该区域内的点击交给播放器 */
+const VIDEO_CONTROLS_H = 44;
 const DEFAULT_SCRIPT_W = 360;
 
 /**
@@ -1140,8 +1142,13 @@ export class CanvasBoard {
     node.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       if ((e.target as HTMLElement).closest(".ghub-cnode-resize")) return;
-      if ((e.target as HTMLElement).tagName === "VIDEO") return; // 让视频控件可点
-      if ((e.target as HTMLElement).tagName === "AUDIO") return;
+      const target = e.target as HTMLElement;
+      if (target.tagName === "AUDIO") return;
+      // 视频只在底部原生控制条一带放行点击,其余区域可以拖动卡片
+      if (target.tagName === "VIDEO") {
+        const rect = target.getBoundingClientRect();
+        if ((rect.bottom - e.clientY) / this.scale <= VIDEO_CONTROLS_H) return;
+      }
       // 点击未选中的卡片:清除框选(拖它自己);Ctrl 点击加选
       if (!this.selectedIds.has(it.id)) {
         if (e.ctrlKey || e.metaKey) {

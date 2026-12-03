@@ -3303,3 +3303,55 @@
     transform: none;
   }
 }
+
+/* ===== AI 辅助 ===== */
+.ghub-script-label .ghub-ai-tools { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.ghub-root .ghub-ai-tools button { height: 22px; padding: 0 7px !important; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; border-radius: 6px; border: 1px solid var(--ghub-border) !important; background: transparent !important; box-shadow: none !important; color: var(--ghub-muted) !important; cursor: pointer; --icon-size: 12px; }
+.ghub-root .ghub-ai-tools button:hover:not(:disabled) { color: var(--ghub-accent) !important; border-color: var(--ghub-accent) !important; }
+.ghub-root .ghub-ai-tools button:disabled { opacity: 0.4; cursor: not-allowed; }
+.ghub-ai-tools .ghub-ai-undo.is-hidden { display: none; }
+
+/* 面板挂在脚本卡片右侧,随画布缩放;打开时整张卡片抬到最上层 */
+.ghub-cel-script.has-ai-panel { z-index: 9000; }
+.ghub-ai-panel { position: absolute; top: 0; left: 100%; width: 340px; display: flex; flex-direction: column; border-radius: 10px; border: 1px solid var(--ghub-border); background: var(--ghub-panel); color: var(--ghub-text); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35); font-size: 12.5px; cursor: default; user-select: text; }
+.ghub-ai-panel .is-hidden { display: none !important; }
+.ghub-ai-head { display: flex; align-items: center; gap: 9px; padding: 10px 10px 9px 12px; border-bottom: 1px solid var(--ghub-border); }
+.ghub-ai-icon { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; --icon-size: 15px; color: var(--ghub-accent); background: color-mix(in srgb, var(--ghub-accent) 12%, transparent); }
+.ghub-ai-titles { flex: 1; min-width: 0; }
+.ghub-ai-name { font-size: 13px; font-weight: 600; }
+.ghub-ai-sub { font-size: 11px; color: var(--ghub-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ghub-root button.ghub-ai-close { flex: none; width: 24px; height: 24px; padding: 0 !important; display: grid; place-items: center; border: none !important; border-radius: 6px !important; background: transparent !important; box-shadow: none !important; color: var(--ghub-muted) !important; --icon-size: 14px; cursor: pointer; }
+.ghub-root button.ghub-ai-close:hover { background: var(--ghub-panel-2) !important; color: var(--ghub-text) !important; }
+.ghub-ai-body { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 12px; }
+.ghub-ai-meta { font-size: 11px; color: var(--ghub-faint); }
+.ghub-ai-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.ghub-root .ghub-ai-panel button.ghub-ai-chip { height: 24px; padding: 0 9px !important; font-size: 11.5px; border-radius: 12px !important; border: 1px solid var(--ghub-border) !important; background: var(--ghub-panel-2) !important; color: var(--ghub-muted) !important; box-shadow: none !important; cursor: pointer; }
+.ghub-root .ghub-ai-panel button.ghub-ai-chip:hover { color: var(--ghub-accent) !important; border-color: var(--ghub-accent) !important; }
+.ghub-ai-panel textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--ghub-border); background: var(--ghub-panel-2); color: var(--ghub-text); font-size: 12.5px; line-height: 1.5; box-shadow: none; }
+.ghub-ai-panel textarea:focus { border-color: var(--ghub-accent); outline: none; }
+.ghub-ai-panel textarea.is-readonly { color: var(--ghub-muted); }
+.ghub-ai-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.ghub-ai-status { flex: 1; min-width: 0; font-size: 11px; color: var(--ghub-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ghub-ai-status.is-error { color: var(--ghub-danger); }
+.ghub-root .ghub-ai-panel button.ghub-ai-btn { height: 26px; padding: 0 12px !important; font-size: 12px; border-radius: 6px !important; border: 1px solid var(--ghub-border) !important; background: var(--ghub-panel-2) !important; color: var(--ghub-text) !important; box-shadow: none !important; cursor: pointer; }
+.ghub-root .ghub-ai-panel button.ghub-ai-btn.is-primary { border-color: transparent !important; background: var(--ghub-accent) !important; color: var(--ghub-on-accent) !important; }
+.ghub-root .ghub-ai-panel button.ghub-ai-btn.is-primary:hover { background: var(--ghub-accent-hover) !important; }
+.ghub-ai-result { display: flex; flex-direction: column; gap: 8px; }
+.ghub-ai-label, .ghub-ai-orig summary { font-size: 11px; color: var(--ghub-muted); }
+.ghub-ai-orig summary { cursor: pointer; margin-bottom: 4px; }
+
+/* AI 面板:贴在输入框右侧,自带运行状态(徽标、光带边框、进度条) */
+.ghub-ai-panel { isolation: isolate; overflow: visible; max-height: none; }
+.ghub-ai-state { flex: none; font-size: 11px; padding: 2px 8px; border-radius: 10px; color: var(--ghub-muted); background: var(--ghub-panel-2); font-variant-numeric: tabular-nums; }
+.ghub-ai-state.is-running { color: var(--ghub-accent); background: color-mix(in srgb, var(--ghub-accent) 14%, transparent); }
+.ghub-ai-state.is-done { color: var(--ghub-success); background: color-mix(in srgb, var(--ghub-success) 14%, transparent); }
+.ghub-ai-state.is-failed { color: var(--ghub-danger); background: var(--ghub-danger-bg); }
+.ghub-ai-panel.is-running { border-color: transparent; box-shadow: 0 0 22px color-mix(in srgb, var(--ghub-accent) 22%, transparent), 0 4px 18px rgba(0, 0, 0, 0.35); }
+.ghub-ai-panel.is-running::before { content: ""; position: absolute; inset: -2px; z-index: -1; border-radius: 12px; padding: 2px; background: conic-gradient(from var(--ghub-script-angle), transparent 0deg, var(--ghub-accent) 70deg, transparent 140deg, transparent 180deg, color-mix(in srgb, var(--ghub-accent) 70%, transparent) 250deg, transparent 320deg); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; animation: ghub-script-spin 2.4s linear infinite; pointer-events: none; }
+.ghub-ai-panel.is-failed { border-color: var(--ghub-danger-border); }
+.ghub-ai-panel.is-done { border-color: color-mix(in srgb, var(--ghub-success) 45%, transparent); }
+.ghub-ai-progress { display: none; position: relative; height: 2px; overflow: hidden; }
+.ghub-ai-panel.is-running .ghub-ai-progress { display: block; }
+.ghub-ai-progress-fill { position: absolute; top: 0; bottom: 0; left: 0; width: 35%; background: var(--ghub-accent); animation: ghub-ai-slide 1.2s ease-in-out infinite; }
+@keyframes ghub-ai-slide { 0% { left: -35%; } 100% { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .ghub-ai-panel.is-running::before { animation: none; background: var(--ghub-accent); } .ghub-ai-progress-fill { animation: none; width: 100%; } }
