@@ -3344,9 +3344,11 @@
 .ghub-ai-quick { display: flex; flex-wrap: wrap; gap: 6px; }
 .ghub-root .ghub-ai-panel button.ghub-ai-chip { height: 24px; padding: 0 9px !important; font-size: 11.5px; border-radius: 12px !important; border: 1px solid var(--ghub-border) !important; background: var(--ghub-panel-2) !important; color: var(--ghub-muted) !important; box-shadow: none !important; cursor: pointer; }
 .ghub-root .ghub-ai-panel button.ghub-ai-chip:hover { color: var(--ghub-accent) !important; border-color: var(--ghub-accent) !important; }
-.ghub-ai-panel textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--ghub-border); background: var(--ghub-panel-2); color: var(--ghub-text); font-size: 12.5px; line-height: 1.5; box-shadow: none; }
-.ghub-ai-panel textarea:focus { border-color: var(--ghub-accent); outline: none; }
-.ghub-ai-panel textarea.is-readonly { color: var(--ghub-muted); }
+/* 与卡片输入框一样强制使用插件自身的明暗变量,避免 Obsidian 主题在 hover/focus 时把底色改成白色 */
+.ghub-root .ghub-ai-panel textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--ghub-border); background-color: var(--ghub-bg) !important; color: var(--ghub-text) !important; font-family: inherit; font-size: 12.5px; line-height: 1.5; box-shadow: none !important; }
+.ghub-root .ghub-ai-panel textarea:hover { border-color: var(--ghub-border-hover); background-color: var(--ghub-bg) !important; }
+.ghub-root .ghub-ai-panel textarea:focus { border-color: var(--ghub-accent) !important; background-color: var(--ghub-bg) !important; outline: none; }
+.ghub-root .ghub-ai-panel textarea.is-readonly { color: var(--ghub-muted) !important; }
 .ghub-ai-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .ghub-ai-status { flex: 1; min-width: 0; font-size: 11px; color: var(--ghub-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ghub-ai-status.is-error { color: var(--ghub-danger); }

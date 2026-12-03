@@ -322,6 +322,13 @@ export function validateValues(
       const bad = paths.find((p) => !hasExtension(p, inp.extensions!));
       if (bad) return t("scriptBadExt", { label: inp.label, exts: inp.extensions.join(", "), name: basename(bad) });
     }
+    if (inp.type === "file" || inp.type === "folder") {
+      // 只检查绝对路径;仓库相对路径在运行时才解析
+      const fs = requireDesktop<{ existsSync(p: string): boolean }>("fs");
+      const paths = Array.isArray(v) ? v : isEmpty(v) ? [] : [String(v)];
+      const gone = fs && paths.find((p) => /^([a-zA-Z]:[\\/]|\/)/.test(p) && !fs.existsSync(p));
+      if (gone) return t("scriptPathMissing", { label: inp.label, name: gone });
+    }
     if (inp.type === "number" && !isEmpty(v)) {
       const n = Number(v);
       if (!isFinite(n)) return t("scriptNotNumber", { label: inp.label });
