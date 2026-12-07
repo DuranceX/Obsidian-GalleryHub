@@ -2313,6 +2313,23 @@
   opacity: 0.85;
 }
 
+/* 拖拽对齐线(按住 Mod 吸附时显示) */
+.ghub-snap-guide {
+  position: absolute;
+  z-index: 10000;
+  pointer-events: none;
+  --ghub-dash-bg: var(--ghub-accent) 0 var(--ghub-dash),
+    transparent var(--ghub-dash) calc(var(--ghub-dash) + var(--ghub-gap));
+}
+
+.ghub-snap-guide.is-v {
+  background: repeating-linear-gradient(to bottom, var(--ghub-dash-bg));
+}
+
+.ghub-snap-guide.is-h {
+  background: repeating-linear-gradient(to right, var(--ghub-dash-bg));
+}
+
 .ghub-cel .ghub-cel-text {
   outline: none;
   cursor: text;
