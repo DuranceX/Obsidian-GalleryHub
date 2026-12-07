@@ -1,6 +1,6 @@
 {
   "name": "obsidian-gallery-hub",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "GalleryHub - art asset gallery plugin for Obsidian (images / videos / links with AI-gen prompt metadata)",
   "main": "dist/main.js",
   "scripts": {
