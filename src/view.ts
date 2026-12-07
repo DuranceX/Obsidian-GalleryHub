@@ -96,6 +96,8 @@ export class GalleryView extends ItemView {
   private expanded = new Set<string>();
   /** 内联重命名中的文件夹(rel);新建后也进入此状态 */
   private renaming: string | null = null;
+  /** 侧边栏正在内联重命名的画布 id */
+  private renamingBoard: string | null = null;
   /** 排序方式(页面内状态) */
   private sortMode: SortMode = "created-desc";
   private getSettings: () => GalleryHubSettings;
@@ -567,18 +569,28 @@ export class GalleryView extends ItemView {
   }
 
   private deleteActiveBoard(): void {
-    if (!this.activeBoardId) return;
-    const boardId = this.activeBoardId;
+    if (this.activeBoardId) this.deleteBoardWithConfirm(this.activeBoardId);
+  }
+
+  private deleteBoardWithConfirm(boardId: string): void {
     const boards = this.store.getBoards();
     const cur = boards[boardId];
+    if (!cur || Object.keys(boards).length <= 1) return;
     new ConfirmDeleteModal(
       this.app,
       this.getTheme(),
       this.store.itemsOnBoard(boardId).length,
       () => {
+        const wasActive = this.activeBoardId === boardId;
         this.store.deleteBoard(boardId);
+        if (!wasActive) return; // 删的不是当前画布:store 变更会刷新侧边栏
         const next = Object.keys(this.store.getBoards())[0];
-        this.openBoard(next);
+        if (this.mode === "canvas") this.openBoard(next);
+        else {
+          this.activeBoardId = next;
+          this.refreshBoardSelect();
+          this.renderSidebar();
+        }
       },
       t("deleteBoardTitle", { name: cur?.name ?? "" }),
       t("deleteBoardDesc")
@@ -774,15 +786,50 @@ export class GalleryView extends ItemView {
         );
         if (id) this.openBoardFromSidebar(id);
       });
-      for (const [id, meta] of Object.entries(this.store.getBoards())) {
-        this.fitem(
+      const boards = Object.entries(this.store.getBoards());
+      for (const [id, meta] of boards) {
+        const row = this.fitem(
           side,
           "frame",
           meta.name,
           this.store.itemsOnBoard(id).length,
           this.mode === "canvas" && this.activeBoardId === id,
-          () => this.openBoardFromSidebar(id)
+          () => {
+            if (this.renamingBoard) return;
+            this.openBoardFromSidebar(id);
+          }
         );
+        if (this.renamingBoard === id) this.mountBoardRename(row, id, meta.name);
+        row.addEventListener("keydown", (e) => {
+          if (e.key === "F2" && !this.renamingBoard) {
+            this.renamingBoard = id;
+            this.renderSidebar();
+          }
+        });
+        row.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          const menu = new Menu();
+          menu.addItem((mi) =>
+            mi
+              .setTitle(t("rename"))
+              .setIcon("pencil")
+              .onClick(() => {
+                this.renamingBoard = id;
+                this.renderSidebar();
+              })
+          );
+          // 至少保留一个画布
+          if (boards.length > 1) {
+            menu.addSeparator();
+            menu.addItem((mi) =>
+              mi
+                .setTitle(t("deleteBoardMenu"))
+                .setIcon("trash-2")
+                .onClick(() => this.deleteBoardWithConfirm(id))
+            );
+          }
+          menu.showAtMouseEvent(e);
+        });
       }
     }
 
@@ -948,6 +995,43 @@ export class GalleryView extends ItemView {
       }
     });
     return el;
+  }
+
+  /** 把侧边栏画布行的名称替换成内联输入框(交互同文件夹重命名) */
+  private mountBoardRename(row: HTMLElement, boardId: string, name: string): void {
+    const label = row.querySelector(".ghub-fitem-label > span:last-child");
+    const input = createEl("input", {
+      cls: "ghub-rename-input",
+      attr: { type: "text" },
+    });
+    input.value = name;
+    label?.replaceWith(input);
+    input.addEventListener("click", (e) => e.stopPropagation());
+    // Enter 提交后会重建侧边栏,input 失焦又触发 blur,用 done 去重
+    let done = false;
+    const finish = (commit: boolean) => {
+      if (done) return;
+      done = true;
+      this.renamingBoard = null;
+      const v = input.value.trim();
+      if (commit && v && v !== name) {
+        this.store.renameBoard(boardId, v);
+        this.refreshBoardSelect();
+      }
+      this.renderSidebar();
+    };
+    input.addEventListener("keydown", (e) => {
+      // 阻止冒泡到行:空格/回车会触发打开画布
+      e.stopPropagation();
+      // 组合输入(中文候选)中的回车用于确认候选
+      if (e.key === "Enter" && !e.isComposing) finish(true);
+      if (e.key === "Escape") finish(false);
+    });
+    input.addEventListener("blur", () => finish(true));
+    window.setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 0);
   }
 
   // ---------- 文件树 ----------
