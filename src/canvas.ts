@@ -1,4 +1,4 @@
-import { App, Menu, Notice, setIcon } from "obsidian";
+import { App, Menu, Notice, Platform, setIcon } from "obsidian";
 import { GalleryStore } from "./store";
 import { GalleryItem, LayoutPos, BoardElement, ELEMENT_COLORS } from "./types";
 import { t } from "./i18n";
@@ -18,6 +18,20 @@ const MIN_SCALE = 0.05;
 const MAX_SCALE = 8;
 const DEFAULT_CARD_W = 320;
 const DEFAULT_SCRIPT_W = 360;
+/** 对齐吸附阈值(屏幕像素,按缩放换算到世界坐标) */
+const SNAP_THRESHOLD = 6;
+
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** 拖拽时是否按住 Mod 键(Mac 为 Cmd,其他平台为 Ctrl) */
+function isSnapMod(e: MouseEvent | KeyboardEvent): boolean {
+  return Platform.isMacOS ? e.metaKey : e.ctrlKey;
+}
 
 /**
  * 无限画布:单个 transform 容器承载所有卡片。
@@ -52,6 +66,14 @@ export class CanvasBoard {
   /** 框选中的画布元素 id */
   private selectedElIds = new Set<string>();
   private detachFns: Array<() => void> = [];
+  /** 当前拖拽中不参与移动的对象矩形(吸附目标) */
+  private snapTargets: Rect[] = [];
+  /** 当前拖拽对象组的初始外接矩形 */
+  private snapOrigin: Rect | null = null;
+  /** 对齐线 DOM */
+  private guideEls: HTMLElement[] = [];
+  /** 拖拽中按下/松开 Mod 键时,用最新指针位置重算一次 */
+  private dragRefresh: ((snap: boolean) => void) | null = null;
 
   constructor(
     app: App,
@@ -148,6 +170,8 @@ export class CanvasBoard {
     let lastY = 0;
 
     const keydown = (e: KeyboardEvent) => {
+      if (this.dragRefresh && (e.key === "Meta" || e.key === "Control"))
+        this.dragRefresh(isSnapMod(e));
       if (this.isEditableTarget(e)) return;
       if (e.code === "Space") {
         spaceHeld = true;
@@ -163,6 +187,8 @@ export class CanvasBoard {
       }
     };
     const keyup = (e: KeyboardEvent) => {
+      if (this.dragRefresh && (e.key === "Meta" || e.key === "Control"))
+        this.dragRefresh(isSnapMod(e));
       if (e.code === "Space") {
         spaceHeld = false;
         host.removeClass("is-pan-ready");
@@ -506,6 +532,126 @@ export class CanvasBoard {
     editors.forEach((editor) => editor.blur());
   }
 
+  // ================= 对齐吸附 =================
+
+  /** DOM 节点在世界坐标中的矩形 */
+  private domRect(dom: HTMLElement): Rect {
+    return {
+      x: dom.offsetLeft,
+      y: dom.offsetTop,
+      w: dom.offsetWidth,
+      h: dom.offsetHeight,
+    };
+  }
+
+  /** 拖拽开始:记录移动组外接矩形和其余对象(吸附目标) */
+  private beginSnap(cardIds: Iterable<string>, elIds: Iterable<string>): void {
+    const movingCards = new Set(cardIds);
+    const movingEls = new Set(elIds);
+    const moving: Rect[] = [];
+    this.snapTargets = [];
+    for (const [id, dom] of this.cardEls)
+      (movingCards.has(id) ? moving : this.snapTargets).push(this.domRect(dom));
+    for (const [id, dom] of this.elEls)
+      (movingEls.has(id) ? moving : this.snapTargets).push(this.domRect(dom));
+    if (!moving.length) {
+      this.snapOrigin = null;
+      return;
+    }
+    const x0 = Math.min(...moving.map((r) => r.x));
+    const y0 = Math.min(...moving.map((r) => r.y));
+    const x1 = Math.max(...moving.map((r) => r.x + r.w));
+    const y1 = Math.max(...moving.map((r) => r.y + r.h));
+    this.snapOrigin = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  private endSnap(): void {
+    this.snapTargets = [];
+    this.snapOrigin = null;
+    this.dragRefresh = null;
+    this.clearGuides();
+  }
+
+  private clearGuides(): void {
+    for (const g of this.guideEls) g.remove();
+    this.guideEls = [];
+  }
+
+  /**
+   * 按住 Mod 时把位移修正到最近的对齐位置并画对齐线;未按住则原样返回、清掉对齐线。
+   * 对齐基准:移动组外接矩形的 左/中/右、上/中/下,对齐其余对象的同类边。
+   */
+  private snapDelta(dx: number, dy: number, snap: boolean): { dx: number; dy: number } {
+    this.clearGuides();
+    const o = this.snapOrigin;
+    if (!snap || !o || !this.snapTargets.length) return { dx, dy };
+    const thr = SNAP_THRESHOLD / this.scale;
+    const lines = (a: number, len: number) => [a, a + len / 2, a + len];
+
+    const best = (mine: number[], key: "x" | "y", size: "w" | "h"): number | null => {
+      let off: number | null = null;
+      for (const t of this.snapTargets) {
+        for (const tl of lines(t[key], t[size])) {
+          for (const ml of mine) {
+            const d = tl - ml;
+            if (Math.abs(d) <= thr && (off === null || Math.abs(d) < Math.abs(off))) off = d;
+          }
+        }
+      }
+      return off;
+    };
+    const offX = best(lines(o.x + dx, o.w), "x", "w");
+    const offY = best(lines(o.y + dy, o.h), "y", "h");
+    if (offX !== null) dx += offX;
+    if (offY !== null) dy += offY;
+
+    const box: Rect = { x: o.x + dx, y: o.y + dy, w: o.w, h: o.h };
+    if (offX !== null) this.drawGuides(box, "x");
+    if (offY !== null) this.drawGuides(box, "y");
+    return { dx, dy };
+  }
+
+  /** 画出与移动组对齐的线:axis="x" 为竖线,"y" 为横线 */
+  private drawGuides(box: Rect, axis: "x" | "y"): void {
+    const key = axis;
+    const size = axis === "x" ? "w" : "h";
+    const cross = axis === "x" ? "y" : "x";
+    const crossSize = axis === "x" ? "h" : "w";
+    const mine = [box[key], box[key] + box[size] / 2, box[key] + box[size]];
+    const thick = 1 / this.scale;
+    for (const pos of mine) {
+      let lo = box[cross];
+      let hi = box[cross] + box[crossSize];
+      let hit = false;
+      for (const t of this.snapTargets) {
+        const tl = [t[key], t[key] + t[size] / 2, t[key] + t[size]];
+        if (!tl.some((v) => Math.abs(v - pos) < 0.5)) continue;
+        hit = true;
+        lo = Math.min(lo, t[cross]);
+        hi = Math.max(hi, t[cross] + t[crossSize]);
+      }
+      if (!hit) continue;
+      const g = this.worldEl.createDiv({
+        cls: `ghub-snap-guide ${axis === "x" ? "is-v" : "is-h"}`,
+      });
+      // 虚线的线段/间隔按屏幕像素换算,缩放后观感不变
+      g.style.setProperty("--ghub-dash", `${4 / this.scale}px`);
+      g.style.setProperty("--ghub-gap", `${3 / this.scale}px`);
+      if (axis === "x") {
+        g.style.left = `${pos - thick / 2}px`;
+        g.style.top = `${lo}px`;
+        g.style.width = `${thick}px`;
+        g.style.height = `${hi - lo}px`;
+      } else {
+        g.style.left = `${lo}px`;
+        g.style.top = `${pos - thick / 2}px`;
+        g.style.width = `${hi - lo}px`;
+        g.style.height = `${thick}px`;
+      }
+      this.guideEls.push(g);
+    }
+  }
+
   // ================= 框选 =================
 
   private clearSelection(): void {
@@ -755,14 +901,22 @@ export class CanvasBoard {
       } else {
         elOrigin.set(el.id, { x: el.x, y: el.y });
       }
+      this.beginSnap(cardOrigin.keys(), elOrigin.keys());
+      lastX = e.clientX;
+      lastY = e.clientY;
+      this.dragRefresh = (snap) => moveTo(lastX, lastY, snap);
       node.addClass("is-dragging");
       node.setPointerCapture(e.pointerId);
       e.stopPropagation();
     });
-    node.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      const dx = (e.clientX - sx) / this.scale;
-      const dy = (e.clientY - sy) / this.scale;
+    let lastX = 0;
+    let lastY = 0;
+    const moveTo = (cx: number, cy: number, snap: boolean) => {
+      const { dx, dy } = this.snapDelta(
+        (cx - sx) / this.scale,
+        (cy - sy) / this.scale,
+        snap
+      );
       for (const [id, o] of elOrigin) {
         const be = this.store
           .boardElements(this.boardId)
@@ -783,10 +937,17 @@ export class CanvasBoard {
         dom.style.left = `${p.x}px`;
         dom.style.top = `${p.y}px`;
       }
+    };
+    node.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      moveTo(lastX, lastY, isSnapMod(e));
     });
     const endDrag = (e: PointerEvent) => {
       if (!dragging) return;
       dragging = false;
+      this.endSnap();
       node.removeClass("is-dragging");
       try {
         node.releasePointerCapture(e.pointerId);
@@ -1136,6 +1297,7 @@ export class CanvasBoard {
     let dragElOrigin: Map<string, { x: number; y: number }> = new Map();
     let lastMoveX = 0;
     let lastMoveY = 0;
+    let lastSnap = false;
     let moveRaf: number | null = null;
     node.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
@@ -1176,6 +1338,13 @@ export class CanvasBoard {
           y: it.layouts[this.boardId].y,
         });
       }
+      this.beginSnap(dragOrigin.keys(), dragElOrigin.keys());
+      lastMoveX = e.clientX;
+      lastMoveY = e.clientY;
+      this.dragRefresh = (snap) => {
+        lastSnap = snap;
+        scheduleMove();
+      };
       node.addClass("is-dragging");
       node.setPointerCapture(e.pointerId);
       // 不在此处 bringToFront:拖动中 appendChild 会移动 DOM 节点,
@@ -1183,16 +1352,16 @@ export class CanvasBoard {
       // 先用 z-index 视觉置顶,松手后再真正调整 DOM/z 序。
       e.stopPropagation();
     });
-    node.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      // 用最新指针坐标在 rAF 中合帧渲染,减少同帧多次布局,更跟手
-      lastMoveX = e.clientX;
-      lastMoveY = e.clientY;
+    // 用最新指针坐标在 rAF 中合帧渲染,减少同帧多次布局,更跟手
+    const scheduleMove = () => {
       if (moveRaf !== null) return;
       moveRaf = window.requestAnimationFrame(() => {
         moveRaf = null;
-        const dx = (lastMoveX - sx) / this.scale;
-        const dy = (lastMoveY - sy) / this.scale;
+        const { dx, dy } = this.snapDelta(
+          (lastMoveX - sx) / this.scale,
+          (lastMoveY - sy) / this.scale,
+          lastSnap
+        );
         for (const [id, o] of dragOrigin) {
           const item = this.store.getItem(id);
           const p = item?.layouts[this.boardId];
@@ -1215,6 +1384,13 @@ export class CanvasBoard {
           dom.style.top = `${be.y}px`;
         }
       });
+    };
+    node.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      lastMoveX = e.clientX;
+      lastMoveY = e.clientY;
+      lastSnap = isSnapMod(e);
+      scheduleMove();
     });
     const endDrag = (e: PointerEvent) => {
       if (!dragging) return;
@@ -1223,6 +1399,7 @@ export class CanvasBoard {
         window.cancelAnimationFrame(moveRaf);
         moveRaf = null;
       }
+      this.endSnap();
       node.removeClass("is-dragging");
       try {
         node.releasePointerCapture(e.pointerId);
