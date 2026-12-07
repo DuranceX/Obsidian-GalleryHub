@@ -22,6 +22,9 @@ const VIDEO_CONTROLS_H = 44;
 const DEFAULT_SCRIPT_W = 360;
 /** 对齐吸附阈值(屏幕像素,按缩放换算到世界坐标) */
 const SNAP_THRESHOLD = 6;
+/** 缩放灵敏度:鼠标滚轮每刻度 deltaY≈100;触摸板捏合 deltaY 只有个位数,需要更大的系数 */
+const WHEEL_ZOOM_SPEED = 0.0015;
+const PINCH_ZOOM_SPEED = 0.01;
 
 interface Rect {
   x: number;
@@ -354,7 +357,15 @@ export class CanvasBoard {
           const rect = host.getBoundingClientRect();
           const px = e.clientX - rect.left;
           const py = e.clientY - rect.top;
-          const factor = Math.exp(-e.deltaY * 0.0015);
+          // 区分触摸板捏合与鼠标 Ctrl+滚轮,只影响缩放速度(见 docs/05 问题五)。
+          // 不能用 wheelDeltaY 的 120 倍数判断:实测 macOS 捏合时 wheelDeltaY 恒为 ±120。
+          // 改看 deltaY:捏合是 0.2~3 左右的细碎小数,鼠标每刻度通常是 ±100 左右的整数。
+          const isPinch =
+            e.ctrlKey &&
+            e.deltaMode === 0 &&
+            (!Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < 50);
+          const speed = isPinch ? PINCH_ZOOM_SPEED : WHEEL_ZOOM_SPEED;
+          const factor = Math.exp(-e.deltaY * speed);
           const next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, this.scale * factor));
           const k = next / this.scale;
           // 指针下的世界点保持不动
