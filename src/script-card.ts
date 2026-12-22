@@ -1,5 +1,6 @@
 import { App, FuzzySuggestModal, Notice, setIcon } from "obsidian";
 import { t } from "./i18n";
+import { AiConfig } from "./ai-client";
 import { readGuide } from "./script-ai";
 import { innerScrollWantsWheel } from "./wheel";
 import { AiAssistPanel } from "./script-ai-panel";
@@ -27,8 +28,8 @@ import {
 export interface ScriptServices {
   registry: ScriptRegistry;
   runner: ScriptRunner;
-  /** 设置里配置的 AI 辅助命令 */
-  aiCommand: () => string;
+  /** 设置里的 AI 接口配置(含密钥);未配置时抛出说明 */
+  aiConfig: () => AiConfig;
 }
 
 /** 列表最多显示的输出行(运行器保留更多,复制输出时全部带上) */
@@ -564,7 +565,7 @@ export function mountScriptCard(node: HTMLElement, opts: MountOptions): () => vo
           const scriptsAbs = services.registry.absDir();
           if (assist.guide && !scriptsAbs) throw new Error(t("aiDesktopOnly"));
           return {
-            command: services.aiCommand(),
+            config: services.aiConfig(),
             guide: readGuide(scriptsAbs ?? "", assist.guide),
             instruction,
             current,

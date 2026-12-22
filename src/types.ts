@@ -31,12 +31,29 @@ export interface GalleryHubSettings {
   skipDeleteConfirm: boolean;
   /** 导入外部视觉资产时，以原始文件名保存；重名时自动编号 */
   preserveOriginalFileName: boolean;
-  /** AI 辅助使用的本机命令行:提示词走标准输入,结果读标准输出 */
-  aiCommand: string;
+  /** AI 辅助使用的接口协议 */
+  aiProvider: AiProvider;
+  /** 接口地址;空 = 该协议的官方地址 */
+  aiBaseUrl: string;
+  /** API key 在 Obsidian 密钥存储里的名称(不保存 key 本身,data.json 会随仓库同步) */
+  aiApiKeySecret: string;
+  /** 模型 id */
+  aiModel: string;
+  /** 以流式接口请求(结果仍在全部返回后一次性显示) */
+  aiStream: boolean;
 }
 
+/** AI 辅助接口协议 */
+export type AiProvider = "anthropic" | "openai-responses" | "openai-chat";
+
+export const AI_PROVIDERS: AiProvider[] = ["anthropic", "openai-responses", "openai-chat"];
+
 export const DEFAULT_SETTINGS: GalleryHubSettings = {
-  aiCommand: "claude -p",
+  aiProvider: "anthropic",
+  aiBaseUrl: "",
+  aiApiKeySecret: "",
+  aiModel: "",
+  aiStream: false,
   colorMode: "dark",
   accentColor: "",
   language: "auto",

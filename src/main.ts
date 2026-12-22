@@ -4,16 +4,20 @@ import {
   Notice,
   Plugin,
   PluginSettingTab,
+  SecretComponent,
+  SecretStorage,
   Setting,
+  TextComponent,
   WorkspaceLeaf,
 } from "obsidian";
+import { AiConfig, AiModel, DEFAULT_BASE_URLS, listModels, testConnection } from "./ai-client";
 import { GalleryStore, ASSETS_DIR, DB_PATH, setDataRoot } from "./store";
 import { ScriptRegistry, ScriptRunner } from "./scripts";
 import { createOutputHandler } from "./script-output";
 import { Importer } from "./importer";
 import { ThumbCache } from "./thumbs";
 import { GalleryView, VIEW_TYPE_GALLERY } from "./view";
-import { GalleryHubSettings, DEFAULT_SETTINGS } from "./types";
+import { AI_PROVIDERS, AiProvider, GalleryHubSettings, DEFAULT_SETTINGS } from "./types";
 import { t, setLocale, detectObsidianLocale } from "./i18n";
 import {
   AssetIndex,
@@ -62,7 +66,7 @@ export default class GalleryHubPlugin extends Plugin {
           {
             registry: this.scriptRegistry,
             runner: this.scriptRunner,
-            aiCommand: () => this.settings.aiCommand,
+            aiConfig: () => this.aiConfig(),
           }
         );
         view.onSettingsChanged = () => void this.saveSettings();
@@ -221,6 +225,28 @@ export default class GalleryHubPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
+  /** Obsidian 1.11.4 起才有密钥存储;更旧的版本返回 null */
+  secretStorage(): SecretStorage | null {
+    return (this.app as { secretStorage?: SecretStorage }).secretStorage ?? null;
+  }
+
+  /** AI 接口配置;requireModel=false 用于获取模型列表。缺密钥或模型时抛出说明 */
+  aiConfig(requireModel = true): AiConfig {
+    const s = this.settings;
+    const store = this.secretStorage();
+    if (!store) throw new Error(t("settingAiApiKeyUnsupported"));
+    const apiKey = s.aiApiKeySecret ? (store.getSecret(s.aiApiKeySecret) ?? "").trim() : "";
+    if (!apiKey) throw new Error(t("aiNoApiKey"));
+    if (requireModel && !s.aiModel.trim()) throw new Error(t("aiNotConfigured"));
+    return {
+      provider: s.aiProvider,
+      baseUrl: s.aiBaseUrl.trim(),
+      apiKey,
+      model: s.aiModel.trim(),
+      stream: s.aiStream,
+    };
+  }
+
   // ---------- 视图 ----------
 
   private async activateView(): Promise<void> {
@@ -294,10 +320,14 @@ function parseSettings(value: unknown): GalleryHubSettings {
       typeof value.preserveOriginalFileName === "boolean"
         ? value.preserveOriginalFileName
         : DEFAULT_SETTINGS.preserveOriginalFileName,
-    aiCommand:
-      typeof value.aiCommand === "string" && value.aiCommand.trim()
-        ? value.aiCommand
-        : DEFAULT_SETTINGS.aiCommand,
+    aiProvider: AI_PROVIDERS.includes(value.aiProvider as AiProvider)
+      ? (value.aiProvider as AiProvider)
+      : DEFAULT_SETTINGS.aiProvider,
+    aiBaseUrl: typeof value.aiBaseUrl === "string" ? value.aiBaseUrl : DEFAULT_SETTINGS.aiBaseUrl,
+    aiApiKeySecret:
+      typeof value.aiApiKeySecret === "string" ? value.aiApiKeySecret : DEFAULT_SETTINGS.aiApiKeySecret,
+    aiModel: typeof value.aiModel === "string" ? value.aiModel : DEFAULT_SETTINGS.aiModel,
+    aiStream: typeof value.aiStream === "boolean" ? value.aiStream : DEFAULT_SETTINGS.aiStream,
   };
 }
 
@@ -341,8 +371,21 @@ function lightenHex(hex: string, amount: number): string {
 }
 
 class GalleryHubSettingTab extends PluginSettingTab {
+  /** 本次会话里获取到的模型列表(不持久化) */
+  private models: AiModel[] | null = null;
+  private modelStatus = "";
+  private manualModel = false;
+  private testStatus = "";
+
   constructor(app: App, private plugin: GalleryHubPlugin) {
     super(app, plugin);
+  }
+
+  /** 设置页内部刷新:重建会清空容器,滚动位置随之归零,这里先记下再恢复 */
+  private rerender(): void {
+    const top = this.containerEl.scrollTop;
+    this.display();
+    this.containerEl.scrollTop = top;
   }
 
   display(): void {
@@ -363,7 +406,7 @@ class GalleryHubSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
             this.plugin.applyLocale();
             this.plugin.rebuildViews();
-            this.display(); // 设置页自身也切语言
+            this.rerender(); // 设置页自身也切语言
           })
       );
 
@@ -380,7 +423,7 @@ class GalleryHubSettingTab extends PluginSettingTab {
             this.plugin.settings.colorMode = v as GalleryHubSettings["colorMode"];
             await this.plugin.saveSettings();
             this.plugin.applyThemeToViews();
-            this.display(); // 主题默认色变了,刷新取色器回显
+            this.rerender(); // 主题默认色变了,刷新取色器回显
           })
       );
 
@@ -407,7 +450,7 @@ class GalleryHubSettingTab extends PluginSettingTab {
             this.plugin.settings.accentColor = "";
             await this.plugin.saveSettings();
             this.plugin.applyAccent();
-            this.display(); // 回显恢复到主题默认色
+            this.rerender(); // 回显恢复到主题默认色
           })
       );
 
@@ -518,19 +561,185 @@ class GalleryHubSettingTab extends PluginSettingTab {
         })
       );
 
-    new Setting(containerEl)
-      .setName(t("settingAiCommand"))
-      .setDesc(t("settingAiCommandDesc"))
-      .addText((tx) =>
-        tx
-          .setPlaceholder(DEFAULT_SETTINGS.aiCommand)
-          .setValue(this.plugin.settings.aiCommand)
-          .onChange(async (v) => {
-            this.plugin.settings.aiCommand = v.trim() || DEFAULT_SETTINGS.aiCommand;
-            await this.plugin.saveSettings();
-          })
-      );
+    this.renderAi(containerEl);
   }
+
+  private renderAi(containerEl: HTMLElement): void {
+    const s = this.plugin.settings;
+    const save = () => this.plugin.saveSettings();
+    // 下面的改动只就地更新受影响的那一行,不重建整页
+    let baseUrlText: TextComponent | null = null;
+
+    new Setting(containerEl)
+      .setName(t("settingAiHeading"))
+      .setDesc(t("settingAiHeadingDesc"))
+      .setHeading();
+
+    const providerLabel: Record<AiProvider, string> = {
+      anthropic: t("aiProviderAnthropic"),
+      "openai-responses": t("aiProviderResponses"),
+      "openai-chat": t("aiProviderChat"),
+    };
+    new Setting(containerEl)
+      .setName(t("settingAiProvider"))
+      .setDesc(t("settingAiProviderDesc"))
+      .addDropdown((d) => {
+        for (const p of AI_PROVIDERS) d.addOption(p, providerLabel[p]);
+        d.setValue(s.aiProvider).onChange(async (v) => {
+          s.aiProvider = v as AiProvider;
+          await save();
+          baseUrlText?.setPlaceholder(DEFAULT_BASE_URLS[s.aiProvider]);
+          connectionChanged();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName(t("settingAiBaseUrl"))
+      .setDesc(t("settingAiBaseUrlDesc"))
+      .addText((tx) => {
+        baseUrlText = tx;
+        tx.setPlaceholder(DEFAULT_BASE_URLS[s.aiProvider])
+          .setValue(s.aiBaseUrl)
+          .onChange(async (v) => {
+            s.aiBaseUrl = v.trim();
+            await save();
+            connectionChanged();
+          });
+      });
+
+    const keySetting = new Setting(containerEl).setName(t("settingAiApiKey"));
+    if (this.plugin.secretStorage()) {
+      keySetting.setDesc(t("settingAiApiKeyDesc")).addComponent((el) =>
+        new SecretComponent(this.app, el).setValue(s.aiApiKeySecret).onChange(async (v) => {
+          s.aiApiKeySecret = v;
+          await save();
+          connectionChanged();
+        })
+      );
+    } else {
+      keySetting.setDesc(t("settingAiApiKeyUnsupported"));
+    }
+
+    // 模型:获取到列表时用下拉框,否则(或切到手动)用文本框;只重建这一行的控件
+    const modelSetting = new Setting(containerEl).setName(t("settingAiModel"));
+    const renderModel = () => {
+      modelSetting.controlEl.empty();
+      modelSetting.setDesc(this.modelStatus || t("settingAiModelDesc"));
+      const list = this.models;
+      if (list?.length && !this.manualModel) {
+        modelSetting.addDropdown((d) => {
+          if (!s.aiModel) d.addOption("", "—");
+          else if (!list.some((m) => m.id === s.aiModel)) d.addOption(s.aiModel, s.aiModel);
+          for (const m of list) d.addOption(m.id, m.name ? `${m.name} (${m.id})` : m.id);
+          d.setValue(s.aiModel).onChange(async (v) => {
+            s.aiModel = v;
+            await save();
+          });
+        });
+        modelSetting.addExtraButton((b) =>
+          b
+            .setIcon("pencil")
+            .setTooltip(t("settingAiManual"))
+            .onClick(() => {
+              this.manualModel = true;
+              renderModel();
+            })
+        );
+      } else {
+        modelSetting.addText((tx) =>
+          tx
+            .setPlaceholder(t("settingAiModelPlaceholder"))
+            .setValue(s.aiModel)
+            .onChange(async (v) => {
+              s.aiModel = v.trim();
+              await save();
+            })
+        );
+        if (list?.length) {
+          modelSetting.addExtraButton((b) =>
+            b
+              .setIcon("list")
+              .setTooltip(t("settingAiPickList"))
+              .onClick(() => {
+                this.manualModel = false;
+                renderModel();
+              })
+          );
+        }
+      }
+      modelSetting.addButton((b) =>
+        b.setButtonText(t("settingAiFetchModels")).onClick(async () => {
+          b.setDisabled(true);
+          modelSetting.setDesc(t("settingAiFetching"));
+          try {
+            const models = await listModels(this.plugin.aiConfig(false));
+            this.models = models;
+            this.manualModel = models.length === 0;
+            this.modelStatus = models.length
+              ? t("settingAiModelsLoaded", { n: models.length })
+              : t("settingAiModelsEmpty");
+          } catch (e) {
+            this.models = null;
+            this.manualModel = true;
+            this.modelStatus = t("settingAiModelsFailed", { msg: errorText(e) });
+          }
+          renderModel();
+        })
+      );
+    };
+    renderModel();
+
+    new Setting(containerEl)
+      .setName(t("settingAiStream"))
+      .setDesc(t("settingAiStreamDesc"))
+      .addToggle((tg) =>
+        tg.setValue(s.aiStream).onChange(async (v) => {
+          s.aiStream = v;
+          await save();
+          clearTest();
+        })
+      );
+
+    const testSetting = new Setting(containerEl)
+      .setName(t("settingAiTest"))
+      .setDesc(this.testStatus || t("settingAiTestDesc"));
+    testSetting.addButton((b) =>
+      b.setButtonText(t("settingAiTest")).onClick(async () => {
+        b.setDisabled(true);
+        testSetting.setDesc(t("settingAiTesting"));
+        try {
+          const reply = await testConnection(this.plugin.aiConfig(false));
+          this.testStatus = reply ? t("settingAiTestOk", { reply }) : t("settingAiTestOkEmpty");
+        } catch (e) {
+          this.testStatus = t("settingAiTestFailed", { msg: errorText(e) });
+        }
+        testSetting.setDesc(this.testStatus);
+        b.setDisabled(false);
+      })
+    );
+
+    /** 连接方式变了:上次的测试结果不再作数 */
+    const clearTest = () => {
+      if (!this.testStatus) return;
+      this.testStatus = "";
+      testSetting.setDesc(t("settingAiTestDesc"));
+    };
+
+    /** 接口类型、地址或密钥变了:已获取的模型列表和测试结果不再作数 */
+    const connectionChanged = () => {
+      clearTest();
+      if (this.models || this.modelStatus || this.manualModel) {
+        this.models = null;
+        this.modelStatus = "";
+        this.manualModel = false;
+        renderModel();
+      }
+    };
+  }
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 class AssetIndexRepairModal extends Modal {
