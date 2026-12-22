@@ -38,6 +38,62 @@ function isSnapMod(e: MouseEvent | KeyboardEvent): boolean {
   return Platform.isMacOS ? e.metaKey : e.ctrlKey;
 }
 
+/** 系统剪贴板中脚本卡片数据的类型标记 */
+const SCRIPT_CLIP_TYPE = "galleryhub/script-cards";
+
+/** 剪贴板里的一张脚本卡片(不含 id,粘贴时重新生成) */
+type ScriptClipCard = Pick<BoardElement, "x" | "y" | "w" | "h" | "script" | "values" | "color">;
+
+/** 最近被指针操作过的画布;多个视图同时打开时只让它响应粘贴 */
+let activeCanvas: CanvasBoard | null = null;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+/** 解析剪贴板文本;不是 GalleryHub 写入的脚本卡片数据时返回 null */
+function parseScriptClip(text: string): ScriptClipCard[] | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(data) || data.type !== SCRIPT_CLIP_TYPE || !Array.isArray(data.cards))
+    return null;
+  const cards: ScriptClipCard[] = [];
+  for (const c of data.cards as unknown[]) {
+    if (!isRecord(c) || typeof c.script !== "string" || !c.script) continue;
+    if (![c.x, c.y, c.w, c.h].every(isFiniteNum)) continue;
+    const values: NonNullable<BoardElement["values"]> = {};
+    if (isRecord(c.values)) {
+      for (const [k, v] of Object.entries(c.values)) {
+        if (
+          typeof v === "string" ||
+          typeof v === "boolean" ||
+          isFiniteNum(v) ||
+          (Array.isArray(v) && v.every((s) => typeof s === "string"))
+        )
+          values[k] = v as string | number | boolean | string[];
+      }
+    }
+    cards.push({
+      x: c.x as number,
+      y: c.y as number,
+      w: Math.max(80, c.w as number),
+      h: Math.max(0, c.h as number),
+      script: c.script,
+      values,
+      color: typeof c.color === "string" && c.color ? c.color : undefined,
+    });
+  }
+  return cards.length ? cards : null;
+}
+
 /**
  * 无限画布:单个 transform 容器承载所有卡片。
  * - 空格/中键/空白处左键拖拽平移;滚轮缩放(以指针为中心)
@@ -79,6 +135,8 @@ export class CanvasBoard {
   private guideEls: HTMLElement[] = [];
   /** 拖拽中按下/松开 Mod 键时,用最新指针位置重算一次 */
   private dragRefresh: ((snap: boolean) => void) | null = null;
+  /** 指针在画布内时的世界坐标(粘贴落点),离开画布时为 null */
+  private pointerWorld: { x: number; y: number } | null = null;
 
   constructor(
     app: App,
@@ -105,6 +163,7 @@ export class CanvasBoard {
 
   destroy(): void {
     this.disposeScriptCards();
+    if (activeCanvas === this) activeCanvas = null;
     for (const fn of this.detachFns) fn();
     this.detachFns = [];
     this.hostEl.empty();
@@ -184,6 +243,24 @@ export class CanvasBoard {
         e.preventDefault();
       }
       if (e.key === "Escape") this.clearSelection();
+      if (isSnapMod(e) && !e.shiftKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        // 页面上有选中的文字(如脚本输出)时交给浏览器复制文字
+        const sel = window.getSelection();
+        const hasTextSel = !!sel && !sel.isCollapsed && sel.toString().length > 0;
+        // 只响应指针所在(或焦点所在)的画布,避免在其他面板里误粘贴
+        const here =
+          activeCanvas === this &&
+          (!!this.pointerWorld || this.hostEl.contains(document.activeElement));
+        if (k === "c" && here && !hasTextSel && this.selectedScriptCards().length) {
+          e.preventDefault();
+          this.copyScriptCards(this.selectedScriptCards());
+        }
+        if (k === "v" && here) {
+          e.preventDefault();
+          void this.pasteScriptCards(this.pointerWorld ?? this.centerWorld());
+        }
+      }
       if (e.key === "Delete" || e.key === "Backspace") {
         if (this.selectionSize()) {
           e.preventDefault();
@@ -241,6 +318,21 @@ export class CanvasBoard {
         host.setPointerCapture(e.pointerId);
         e.preventDefault();
       }
+    });
+    // 记录指针所在画布和位置,供粘贴脚本卡片使用
+    const trackPointer = (e: PointerEvent) => {
+      activeCanvas = this;
+      const rect = host.getBoundingClientRect();
+      this.pointerWorld = {
+        x: (e.clientX - rect.left - this.tx) / this.scale,
+        y: (e.clientY - rect.top - this.ty) / this.scale,
+      };
+    };
+    host.addEventListener("pointerenter", trackPointer);
+    host.addEventListener("pointerdown", trackPointer, true);
+    host.addEventListener("pointermove", trackPointer, true);
+    host.addEventListener("pointerleave", () => {
+      this.pointerWorld = null;
     });
     host.addEventListener("pointermove", (e) => {
       if (panning) {
@@ -399,6 +491,12 @@ export class CanvasBoard {
             .setIcon("terminal")
             .onClick(() => this.addScript(wx, wy))
         );
+        menu.addItem((mi) =>
+          mi
+            .setTitle(t("pasteScriptCards"))
+            .setIcon("clipboard-paste")
+            .onClick(() => void this.pasteScriptCards({ x: wx, y: wy }))
+        );
       }
       menu.addSeparator();
       menu.addItem((mi) =>
@@ -505,6 +603,73 @@ export class CanvasBoard {
   /** 删除脚本卡片前停止其运行中的进程 */
   private stopScriptOf(elId: string): void {
     this.scripts?.runner.stop(runKey(this.boardId, elId));
+  }
+
+  /** 当前选中集里的脚本卡片 */
+  private selectedScriptCards(): BoardElement[] {
+    return this.store
+      .boardElements(this.boardId)
+      .filter((x) => x.kind === "script" && this.selectedElIds.has(x.id));
+  }
+
+  /** 把脚本卡片(脚本、输入值、尺寸、颜色)写入系统剪贴板;运行输出不复制 */
+  private copyScriptCards(els: BoardElement[]): void {
+    const cards: ScriptClipCard[] = els
+      .filter((x) => x.kind === "script" && x.script)
+      .map((x) => ({
+        x: x.x,
+        y: x.y,
+        w: x.w,
+        h: x.h,
+        script: x.script,
+        values: x.values ?? {},
+        color: x.color,
+      }));
+    if (!cards.length) return;
+    const text = JSON.stringify({ type: SCRIPT_CLIP_TYPE, version: 1, cards });
+    navigator.clipboard.writeText(text).then(
+      () => new Notice(t("scriptCardsCopied", { n: cards.length })),
+      () => new Notice(t("clipboardWriteFailed"))
+    );
+  }
+
+  /** 从系统剪贴板粘贴脚本卡片:整组左上角落在 at,并选中新卡片 */
+  private async pasteScriptCards(at: { x: number; y: number }): Promise<void> {
+    if (!this.scripts) return;
+    let text = "";
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      /* 读取失败按空剪贴板处理 */
+    }
+    const cards = parseScriptClip(text);
+    if (!cards) {
+      new Notice(t("noScriptCardsInClipboard"));
+      return;
+    }
+    const x0 = Math.min(...cards.map((c) => c.x));
+    const y0 = Math.min(...cards.map((c) => c.y));
+    const ids: string[] = [];
+    for (const c of cards) {
+      const id = this.store.addBoardElement(this.boardId, {
+        kind: "script",
+        x: at.x + c.x - x0,
+        y: at.y + c.y - y0,
+        w: c.w,
+        h: c.h,
+        text: "",
+        script: c.script,
+        values: c.values,
+        color: c.color,
+      });
+      if (id) ids.push(id);
+    }
+    if (!ids.length) return;
+    this.clearSelection();
+    for (const id of ids) {
+      this.selectedElIds.add(id);
+      this.elEls.get(id)?.addClass("is-selected");
+    }
   }
 
   private disposeScriptCards(): void {
@@ -1053,6 +1218,15 @@ export class CanvasBoard {
             });
           })
         );
+        const scriptCards = this.selectedScriptCards();
+        if (scriptCards.length) {
+          menu.addItem((mi) =>
+            mi
+              .setTitle(t("copyScriptCardsN", { n: scriptCards.length }))
+              .setIcon("copy-plus")
+              .onClick(() => this.copyScriptCards(scriptCards))
+          );
+        }
         menu.addSeparator();
         menu.addItem((mi) =>
           mi
@@ -1124,6 +1298,12 @@ export class CanvasBoard {
   private fillScriptMenu(menu: Menu, el: BoardElement, node: HTMLElement): void {
     const scripts = this.scripts;
     const key = runKey(this.boardId, el.id);
+    menu.addItem((mi) =>
+      mi
+        .setTitle(t("copyScriptCard"))
+        .setIcon("copy-plus")
+        .onClick(() => this.copyScriptCards([el]))
+    );
     if (scripts) {
       menu.addItem((mi) =>
         mi.setTitle(t("changeScript")).setIcon("replace").onClick(() => this.changeScript(el))
