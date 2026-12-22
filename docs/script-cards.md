@@ -123,7 +123,7 @@ Add `assist` to a `text` or `textarea` input to show an AI button beside its lab
 How it works:
 
 - The plugin calls the model API set under **AI assist** in the plugin settings. It supports three API formats: Anthropic Messages, OpenAI Responses and OpenAI Chat Completions. Set the base URL (empty means the official endpoint), the API key and the model there. **Fetch models** loads the model list into a dropdown; if fetching fails, type the model id. **Test connection** sends a short message to the selected model.
-- The API key is kept in Obsidian's secret storage (Obsidian 1.11.4 or later), not in the plugin's `data.json`, so it does not sync with the vault.
+- The API key is kept in Obsidian's secret storage, not in the plugin's `data.json`, so it does not sync with the vault.
 - The writing guide goes into the system prompt. Reference images are attached to the message in order, each labeled with its number. Images whose long edge is over 2048 px, or files over 4.5 MB, are scaled down and sent as JPEG.
 - Turn on **Streaming requests** for services that only offer the streaming API. The plugin waits for the whole stream and then shows the reply at once, the same as without streaming.
 - A request times out after 3 minutes. **Cancel** only discards the result: the request still finishes on the service and is billed.

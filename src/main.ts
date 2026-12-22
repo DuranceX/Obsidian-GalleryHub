@@ -5,7 +5,6 @@ import {
   Plugin,
   PluginSettingTab,
   SecretComponent,
-  SecretStorage,
   Setting,
   TextComponent,
   WorkspaceLeaf,
@@ -225,17 +224,12 @@ export default class GalleryHubPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
-  /** Obsidian 1.11.4 起才有密钥存储;更旧的版本返回 null */
-  secretStorage(): SecretStorage | null {
-    return (this.app as { secretStorage?: SecretStorage }).secretStorage ?? null;
-  }
-
   /** AI 接口配置;requireModel=false 用于获取模型列表。缺密钥或模型时抛出说明 */
   aiConfig(requireModel = true): AiConfig {
     const s = this.settings;
-    const store = this.secretStorage();
-    if (!store) throw new Error(t("settingAiApiKeyUnsupported"));
-    const apiKey = s.aiApiKeySecret ? (store.getSecret(s.aiApiKeySecret) ?? "").trim() : "";
+    const apiKey = s.aiApiKeySecret
+      ? (this.app.secretStorage.getSecret(s.aiApiKeySecret) ?? "").trim()
+      : "";
     if (!apiKey) throw new Error(t("aiNoApiKey"));
     if (requireModel && !s.aiModel.trim()) throw new Error(t("aiNotConfigured"));
     return {
@@ -607,18 +601,16 @@ class GalleryHubSettingTab extends PluginSettingTab {
           });
       });
 
-    const keySetting = new Setting(containerEl).setName(t("settingAiApiKey"));
-    if (this.plugin.secretStorage()) {
-      keySetting.setDesc(t("settingAiApiKeyDesc")).addComponent((el) =>
+    new Setting(containerEl)
+      .setName(t("settingAiApiKey"))
+      .setDesc(t("settingAiApiKeyDesc"))
+      .addComponent((el) =>
         new SecretComponent(this.app, el).setValue(s.aiApiKeySecret).onChange(async (v) => {
           s.aiApiKeySecret = v;
           await save();
           connectionChanged();
         })
       );
-    } else {
-      keySetting.setDesc(t("settingAiApiKeyUnsupported"));
-    }
 
     // 模型:获取到列表时用下拉框,否则(或切到手动)用文本框;只重建这一行的控件
     const modelSetting = new Setting(containerEl).setName(t("settingAiModel"));
